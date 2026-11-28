@@ -1,4 +1,4 @@
-"""V005/V006 must treat datetime-typed Date values like plain dates.
+"""V004/V005/V006 must treat datetime-typed Date values like plain dates.
 
 ``datetime`` subclasses ``date``, so an isinstance(date) check placed
 before the isinstance(datetime) check swallows datetime values whole.
@@ -57,3 +57,25 @@ def test_mixed_date_and_datetime_dates_sort_cleanly():
         _record(datetime(2026, 3, 25, 9, 0)),
     ]
     assert _validator()._check_calendar_gaps(records, "BBCA") == []
+
+
+def test_duplicate_date_detected_across_date_and_datetime_types():
+    """V004 must not let a time component hide the same calendar date."""
+    records = [
+        _record(date(2026, 3, 18)),
+        _record(datetime(2026, 3, 18, 9, 0)),
+    ]
+    assert [
+        r.rule_id for r in _validator()._check_duplicates(records, "BBCA")
+    ] == ["V004"]
+
+
+def test_duplicate_date_detected_for_timestamp_string():
+    """An ISO timestamp is the same day as a plain ISO date."""
+    records = [
+        _record(date(2026, 3, 18)),
+        _record("2026-03-18T00:00:00"),
+    ]
+    assert [
+        r.rule_id for r in _validator()._check_duplicates(records, "BBCA")
+    ] == ["V004"]

@@ -273,9 +273,22 @@ class IDXDataValidator:
             if rec_date is None:
                 continue
             
-            # Normalize date to string for comparison
-            date_key = str(rec_date)
-            
+            # datetime is a subclass of date: normalize timestamps first.
+            # str(datetime) keeps the time and an ISO timestamp string keeps
+            # its suffix, so the same day would evade duplicate detection.
+            if isinstance(rec_date, datetime):
+                day = rec_date.date()
+            elif isinstance(rec_date, date):
+                day = rec_date
+            elif isinstance(rec_date, str):
+                try:
+                    day = date.fromisoformat(rec_date[:10])
+                except ValueError:
+                    day = None
+            else:
+                day = None
+            date_key = day.isoformat() if day is not None else str(rec_date)
+
             if date_key in seen_dates:
                 prev_idx = seen_dates[date_key]
                 rejections.append(ValidationRejection(
