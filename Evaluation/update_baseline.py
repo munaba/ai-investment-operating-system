@@ -18,6 +18,8 @@ Akan:
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from datetime import timezone
@@ -26,6 +28,34 @@ from pathlib import Path
 
 _PROJ = Path(__file__).resolve().parent.parent
 _PY = sys.executable
+
+#: Git for Windows installs here. A git bundled under WindowsApps cannot be
+#: launched by CreateProcess on this host (PermissionError [WinError 5]).
+_SYSTEM_GIT_PATHS = (
+    r"C:\Program Files\Git\cmd\git.exe",
+    r"C:\Program Files\Git\bin\git.exe",
+)
+
+
+def _git_executable() -> str:
+    """Return a git binary this unattended script can actually launch."""
+    on_path = shutil.which("git")
+    if os.name == "nt" and (not on_path or "windowsapps" in on_path.lower()):
+        for candidate in _SYSTEM_GIT_PATHS:
+            if Path(candidate).is_file():
+                return str(candidate)
+    return on_path or "git"
+
+
+def current_commit() -> str:
+    """Return the checked-out commit using a launchable git binary."""
+    result = subprocess.run(
+        [_git_executable(), "rev-parse", "HEAD"],
+        cwd=_PROJ,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
 
 
 def main() -> None:
@@ -58,13 +88,7 @@ def main() -> None:
     details = data["details"]
     
     # Get current commit
-    commit_result = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=_PROJ,
-        capture_output=True,
-        text=True,
-    )
-    commit = commit_result.stdout.strip()
+    commit = current_commit()
     
     # Build new baseline
     now_utc = datetime.now(timezone.utc)
