@@ -55,6 +55,12 @@ def current_commit() -> str:
         capture_output=True,
         text=True,
     )
+    if result.returncode != 0:
+        # Fail loudly: an empty commit would be written into baseline.json,
+        # silently stripping the new baseline of its commit attribution.
+        raise RuntimeError(
+            f"git rev-parse HEAD failed: {result.stderr.strip()}"
+        )
     return result.stdout.strip()
 
 

@@ -37,7 +37,9 @@ def test_current_commit_uses_resolved_git(monkeypatch) -> None:
     calls: list[list[str]] = []
 
     class Result:
+        returncode = 0
         stdout = "abc1234\n"
+        stderr = ""
 
     def fake_run(cmd, **kwargs):  # type: ignore[no-untyped-def]
         calls.append(list(cmd))
@@ -48,3 +50,22 @@ def test_current_commit_uses_resolved_git(monkeypatch) -> None:
 
     assert update_baseline.current_commit() == "abc1234"
     assert calls[0] == [r"C:\real\git.exe", "rev-parse", "HEAD"]
+
+
+def test_current_commit_raises_when_git_fails(monkeypatch) -> None:
+    """A failed rev-parse must not write a baseline with an empty commit."""
+    class Result:
+        returncode = 128
+        stdout = ""
+        stderr = "fatal: not a git repository\n"
+
+    monkeypatch.setattr(
+        update_baseline.subprocess, "run", lambda cmd, **kwargs: Result()
+    )
+
+    try:
+        update_baseline.current_commit()
+    except RuntimeError as exc:
+        assert "rev-parse" in str(exc)
+    else:
+        raise AssertionError("current_commit() must raise when git fails")
