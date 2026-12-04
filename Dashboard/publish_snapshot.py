@@ -35,6 +35,12 @@ _GIT_ENV = {
     "GIT_TERMINAL_PROMPT": "0",
     "GCM_INTERACTIVE": "never",
     "GIT_ASKPASS": "",
+    # The snapshot commit is machine-generated; a host without user.name or
+    # user.email must still be able to publish it.
+    "GIT_AUTHOR_NAME": "AIOS snapshot publisher",
+    "GIT_AUTHOR_EMAIL": "snapshot@aios.invalid",
+    "GIT_COMMITTER_NAME": "AIOS snapshot publisher",
+    "GIT_COMMITTER_EMAIL": "snapshot@aios.invalid",
 }
 _GIT_TIMEOUT_SECONDS = 60
 
