@@ -206,3 +206,17 @@ def test_tick_runner_calls_same_tick_path(monkeypatch):
     assert recorded.get("now") == fixed_now, (
         f"tick_runner must call scheduler.tick(now) with the current time; got {recorded}"
     )
+
+
+def test_tick_runner_dry_run_does_not_run_jobs(monkeypatch):
+    """--dry-run must never build the application or call tick()."""
+    import sys
+    import Orchestration.tick_runner as tick_runner
+
+    def _must_not_build():
+        raise AssertionError("--dry-run must not build the application")
+
+    monkeypatch.setattr(tick_runner, "build_application", _must_not_build)
+    monkeypatch.setattr(sys, "argv", ["tick_runner.py", "--dry-run"])
+
+    assert tick_runner.main() == 0

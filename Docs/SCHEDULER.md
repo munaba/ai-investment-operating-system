@@ -64,6 +64,6 @@ while True:
 Lalu jalankan di background: `nohup python run_scheduler_loop.py &` (Linux) atau `pythonw run_scheduler_loop.py` (Windows).
 
 ## Notes
-- **Dry-run:** `--dry-run` tidak menonaktifkan DB write — tick() tetap commit. Gunakan DB test atau backup sebelum production.
+- **Dry-run:** `--dry-run` hanya menampilkan tanggal, status hari bursa, dan sesi IDX saat ini. Tidak ada job yang jalan dan tidak ada yang ditulis ke DB.
 - **Jam bursa IDX:** 09:00–16:00 WIB (UTC+7). Sesuaikan `/ST` dan `/ET` ke UTC lokal atau WIB.
 - **Idempotency:** tick() aman dipanggil berulang — scheduler internal sudah cek duplikat job via `scheduler_job_runs`.
