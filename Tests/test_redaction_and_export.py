@@ -147,3 +147,12 @@ def test_export_scrubs_tokens_and_drops_operator_free_text(tmp_path: Path) -> No
     data = json.loads(text)
     assert data["tables"]["accounts"][0]["cash"] == 1
     assert "redacted-telegram-token" in data["tables"]["scheduler_job_runs"][0]["detail"]
+
+
+def test_limit_cuts_after_redacting_so_no_partial_token_leaks() -> None:
+    # Cut in the middle of the token. Cutting before redacting would leave a
+    # fragment too short for the token pattern, and its digits would survive.
+    cut = _REQUESTS_ERROR.index(_FAKE_TOKEN) + 20
+    redacted = redact_secrets(_REQUESTS_ERROR, limit=cut)
+    assert len(redacted) == cut
+    assert "1234567890" not in redacted
