@@ -7,8 +7,9 @@ Output contract (Hermes delivers stdout; exit 1 = alert):
   - ALERT,  exit 1   : non-zero rc, Traceback, unparseable output, any
                        attempted job with outcome != SUCCESS, or a
                        session_scan that ranked 0 symbols (once per day)
-  - SKIPPED, exit 1  : Yahoo unreachable during session hours (first time
-                       per local date only; later skips that day are silent)
+  - SKIPPED, exit 1  : Yahoo unreachable during session hours on two probes
+                       30s apart (first time per local date only; later
+                       skips that day are silent)
 
 Words such as "error", "failed" or "WARNING" in the app's own log lines
 never trigger an alert on their own.
@@ -21,6 +22,7 @@ import subprocess
 import sys
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
+from time import sleep
 
 # The AIOS checkout this machine runs from (ops/setup_server.ps1 sets AIOS_REPO).
 REPO = os.environ.get("AIOS_REPO") or r"F:\My Son"
@@ -34,6 +36,10 @@ OLD = STATE_DIR / "idx_tick.log.old"
 STATE = STATE_DIR / "idx_tick_state.json"
 MAX_LOG = 5 * 1024 * 1024
 MAX_FIELD = 20000
+# A tick that fires right after the laptop wakes can run before Wi-Fi is
+# back (2026-12-08 13:40: woke at :33, probe failed at :39); probe again
+# after this many seconds before calling Yahoo down.
+PROBE_RETRY_WAIT = 30
 
 # WIB is UTC+7 all year (no DST); a fixed offset avoids needing tzdata on Windows.
 WIB = timezone(timedelta(hours=7), "WIB")
@@ -171,11 +177,15 @@ def detail_json(detail):
         return {}
 
 
-def main(now=None, probe=yahoo_ok, tick=run_tick, publish=publish_snapshot, backup=backup_db):
+def main(now=None, probe=yahoo_ok, tick=run_tick, publish=publish_snapshot, backup=backup_db, wait=sleep):
     now = now or now_wib()
     today = now.date().isoformat()
 
-    if in_fetch_window(now) and not probe():
+    down = in_fetch_window(now) and not probe()
+    if down:
+        wait(PROBE_RETRY_WAIT)
+        down = not probe()
+    if down:
         write_log(now, "SKIPPED provider_down")
         if once_per_day("provider_down", today):
             print("AIOS idx-tick SKIPPED: Yahoo unreachable")
