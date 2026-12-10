@@ -108,6 +108,7 @@ Invariant coverage:
 from __future__ import annotations
 
 import ast
+import functools
 import inspect
 import sys
 import textwrap
@@ -117,6 +118,7 @@ from typing import Any, List
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from Orchestration import market_fundamental_tool, market_news_tool, market_price_tool
 from Orchestration.market_analysis_agent import MarketAnalysisAgent
 from Orchestration.market_analysis_skill import MarketAnalysisSkill
 from Orchestration.market_fundamental_tool import MarketFundamentalTool
@@ -591,8 +593,22 @@ def scenario_real_chain_is_deterministic() -> None:
         metadata={"symbols": ["BBCA", "BBRI"]},
     )
 
-    result1 = agent.execute(task)
-    result2 = agent.execute(task)
+    # Both runs must see the same upstream data: live quotes move between
+    # two runs while the exchange is open, which says nothing about the chain.
+    fetchers = [
+        (market_price_tool, "_fetch_real_prices"),
+        (market_news_tool, "_fetch_real_headlines"),
+        (market_fundamental_tool, "_fetch_real_fundamentals"),
+    ]
+    originals = [(module, name, getattr(module, name)) for module, name in fetchers]
+    try:
+        for module, name, fetch in originals:
+            setattr(module, name, functools.lru_cache(maxsize=None)(fetch))
+        result1 = agent.execute(task)
+        result2 = agent.execute(task)
+    finally:
+        for module, name, fetch in originals:
+            setattr(module, name, fetch)
     check(result1["market"] == result2["market"], "I2: repeated real end-to-end runs produce field-equal 'market' SkillResults")
     check(result1["portfolio"] == result2["portfolio"], "I2: repeated real end-to-end runs produce field-equal 'portfolio' SkillResults")
     check(result1["watchlist"] == result2["watchlist"], "I2: repeated real end-to-end runs produce field-equal 'watchlist' SkillResults")
