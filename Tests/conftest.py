@@ -140,6 +140,26 @@ def isolate_default_db_path(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "test_default.db"))
 
 
+def soft_check_guard(module):
+    """Fail a test that moved its module's FAIL counter.
+
+    Some files define ``test_*`` functions around a ``check()`` that only counts
+    failures, so under pytest they passed even when a check failed.
+    """
+
+    def failures():
+        return sum(getattr(module, name, 0) for name in ("FAIL", "_FAIL"))
+
+    before = failures()
+    yield
+    assert failures() == before, "check() recorded a failure; see the FAIL lines in captured stdout"
+
+
+@pytest.fixture(autouse=True)
+def fail_on_soft_check(request):
+    yield from soft_check_guard(request.module)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def cleanup_db_connections():
     """Session end teardown: close all tracked DB connections.
