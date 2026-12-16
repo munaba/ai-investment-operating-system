@@ -220,3 +220,20 @@ def test_tick_runner_dry_run_does_not_run_jobs(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["tick_runner.py", "--dry-run"])
 
     assert tick_runner.main() == 0
+
+
+@pytest.mark.parametrize("arg,code", [("--help", 0), ("--dryrun", 2)])
+def test_tick_runner_other_args_do_not_run_jobs(monkeypatch, arg, code):
+    """--help or a mistyped flag must exit before the application is built."""
+    import sys
+    import Orchestration.tick_runner as tick_runner
+
+    def _must_not_build():
+        raise AssertionError(f"{arg} must not build the application")
+
+    monkeypatch.setattr(tick_runner, "build_application", _must_not_build)
+    monkeypatch.setattr(sys, "argv", ["tick_runner.py", arg])
+
+    with pytest.raises(SystemExit) as exc:
+        tick_runner.main()
+    assert exc.value.code == code

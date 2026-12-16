@@ -9,6 +9,7 @@ calendar state: no application is built, no job runs, nothing is written.
 """
 from __future__ import annotations
 
+import argparse
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,7 +22,10 @@ from Core.composition_root import build_application
 
 
 def main() -> int:
-    if "--dry-run" in sys.argv:
+    # Parse first: --help or a mistyped flag must never fall through to a real tick.
+    parser = argparse.ArgumentParser(description="Run one AIOS IDX scheduler tick.")
+    parser.add_argument("--dry-run", action="store_true", help="print calendar state only")
+    if parser.parse_args().dry_run:
         now = datetime.now(timezone.utc)
         calendar = load_idx_market_calendar()
         local_date = calendar.local_date(now)
