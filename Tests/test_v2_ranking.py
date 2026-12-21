@@ -14,6 +14,7 @@ from Database.database_config import DatabaseConfig
 from Database.database_manager import DatabaseManager
 from Database.migration_registry import expected_migrations
 from Database.migrations import MigrationRunner
+from Database.migrations_scheduler import SCHEDULER_MIGRATIONS
 from Database.migrations_v2_rankings import V2_RANKINGS_MIGRATIONS
 from Database.sqlite_database import SQLiteDatabase
 from Repository.persistence.v2_ranking_repository import V2RankingRepository
@@ -35,6 +36,7 @@ def repo(tmp_path: Path):
     cfg = DatabaseConfig(db_path=tmp_path / "v2.db")
     db = SQLiteDatabase(cfg)
     db.connect()
+    MigrationRunner(db).apply(SCHEDULER_MIGRATIONS)
     MigrationRunner(db).apply(V2_RANKINGS_MIGRATIONS)
     yield V2RankingRepository(DatabaseManager(db, cfg))
     db.disconnect()
@@ -150,6 +152,39 @@ def test_cli_ranks_stores_and_notifies_once(repo, monkeypatch, capsys) -> None:
 
     # Same signal date again: nothing new, no second notification.
     assert main._run_v2_command(app, ["rank", "--market", "us", "--as-of", "2027-01-01"]) == 0
+    assert len(notifier.sent) == 1
+
+
+class _FlakyNotifier(_FakeNotifier):
+    def __init__(self, fail: bool) -> None:
+        super().__init__()
+        self.fail = fail
+
+    def notify(self, event) -> None:
+        if self.fail:
+            raise RuntimeError("telegram down")
+        super().notify(event)
+
+
+def test_cli_failed_notification_exits_nonzero_and_is_retried_once(repo, monkeypatch, capsys) -> None:
+    import main
+    from Business import v2_ranking_service as svc_module
+
+    close, volume = _prices()
+    monkeypatch.setattr(svc_module, "yahoo_panel", lambda market, start, end: (close, volume))
+    notifier = _FlakyNotifier(fail=True)
+    app = type("App", (), {"database_manager": repo._database_manager, "notification_manager": notifier})()
+    argv = ["rank", "--market", "us", "--as-of", "2027-01-01"]
+
+    assert main._run_v2_command(app, argv) == 1  # picks stored, send failed: visible
+    assert "notification failed" in capsys.readouterr().out
+    assert notifier.sent == []
+
+    notifier.fail = False
+    assert main._run_v2_command(app, argv) == 0  # same signal date: send is retried
+    assert len(notifier.sent) == 1 and "AIOS v2 picks US" in notifier.sent[0].title
+
+    assert main._run_v2_command(app, argv) == 0  # delivered: never sent twice
     assert len(notifier.sent) == 1
 
 

@@ -309,13 +309,18 @@ def _run_v2_command(app, argv: list[str]) -> int:
     market from sessions completed before ``--as-of`` (default: today in
     the market's own time zone), stores it in ``v2_rankings`` and, on a new
     rebalance date, sends the picks as one notification. Re-running for a
-    stored signal date changes nothing.
+    stored signal date re-sends only if the earlier send failed (exit 1).
     """
     from zoneinfo import ZoneInfo
 
     from Business.factor_model import HOLD, MARKETS
     from Business.notification_event import NotificationEventType
     from Business.v2_ranking_service import V2RankingService
+    from Repository.persistence.notification_dedup_repository import (
+        STATUS_FAILED,
+        STATUS_SENT,
+        NotificationDedupRepository,
+    )
     from Repository.persistence.v2_ranking_repository import V2RankingRepository
 
     usage = "Usage: python main.py v2 rank --market idx|us [--as-of YYYY-MM-DD]"
@@ -352,25 +357,44 @@ def _run_v2_command(app, argv: list[str]) -> int:
         print(f"  no rebalance: {result.sessions_since_rebalance} of {HOLD} sessions since the last one")
     print("  top 10: " + ", ".join(f"{s} {v:+.1%}" for s, v in result.top))
 
-    if result.is_rebalance and not result.already_stored:
-        v3_extra = [s for s, _ in result.top[len(result.picks):10]]
-        message = (
-            f"AIOS v2 picks {label} (closes up to {result.signal_date}, hold {HOLD} trading days):\n"
-            + "\n".join(f"{i}. {s}" for i, s in enumerate(result.picks, 1))
-            + (f"\nv3 (top 10) adds: {', '.join(v3_extra)}" if v3_extra else "")
-            + "\nRule: highest close vs 200-day average. Research signal, not financial advice."
+    if not result.is_rebalance:
+        return 0
+
+    # Delivery is tracked in notification_dedup_state (signature = signal date),
+    # not by "already stored": a failed send is retried on the next run for the
+    # same signal date, and a delivered one is never sent twice.
+    dedup = NotificationDedupRepository(app.database_manager)
+    alert_type = f"v2_rank:{market.name}"
+    previous = dedup.get(alert_type)
+    if previous is not None and previous.last_signature == result.signal_date:
+        return 0
+
+    v3_extra = [s for s, _ in result.top[len(result.picks):10]]
+    message = (
+        f"AIOS v2 picks {label} (closes up to {result.signal_date}, hold {HOLD} trading days):\n"
+        + "\n".join(f"{i}. {s}" for i, s in enumerate(result.picks, 1))
+        + (f"\nv3 (top 10) adds: {', '.join(v3_extra)}" if v3_extra else "")
+        + "\nRule: highest close vs 200-day average. Research signal, not financial advice."
+    )
+    try:
+        app.notification_manager.notify(NotificationEvent(
+            event_type=NotificationEventType.NEW_SIGNAL,
+            timestamp=now.isoformat(),
+            title=f"AIOS v2 picks {label}",
+            message=message,
+            metadata={"market": market.name, "signal_date": result.signal_date, "picks": result.picks},
+        ))
+    except Exception as exc:  # noqa: BLE001 -- picks are stored; the next run retries the send
+        print(f"  notification failed: {exc}")
+        dedup.record(
+            alert_type, last_status=STATUS_FAILED, updated_at=now.isoformat(),
+            last_signature=previous.last_signature if previous else None,
+            last_sent_at=previous.last_sent_at if previous else None,
         )
-        try:
-            app.notification_manager.notify(NotificationEvent(
-                event_type=NotificationEventType.NEW_SIGNAL,
-                timestamp=now.isoformat(),
-                title=f"AIOS v2 picks {label}",
-                message=message,
-                metadata={"market": market.name, "signal_date": result.signal_date, "picks": result.picks},
-            ))
-            print("  notification sent")
-        except Exception as exc:  # noqa: BLE001 -- picks are stored either way
-            print(f"  notification failed: {exc}")
+        return 1
+    dedup.record(alert_type, last_status=STATUS_SENT, updated_at=now.isoformat(),
+                 last_signature=result.signal_date, last_sent_at=now.isoformat())
+    print("  notification sent")
     return 0
 
 
