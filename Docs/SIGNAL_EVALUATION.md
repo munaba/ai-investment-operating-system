@@ -267,3 +267,31 @@ market, mean net excess > 0 and more than 50% of picks with positive net
 excess). v3 picks are the rows ranked 1-10 on v2 rebalance dates in
 `v2_rankings`, so both versions come from the same stored rankings. v2
 keeps its own registration and verdict; v3 runs alongside it.
+
+## 2026-12-22 addendum: frozen final verdict for v2 and v3
+
+The v2 and v3 rules above are unchanged except for one clarification of
+when the verdict is judged. Until now the verdict was recomputed every day
+from all completed picks, so a `PASS` could turn into a `FAIL` and back as
+new picks completed. From this section on, per market and per version:
+
+- The **final verdict** is judged once, on the completed picks of every
+  rebalance up to and including the earliest rebalance at which the
+  cumulative number of completed picks reaches 30. The whole rebalance that
+  crosses 30 is included, because its picks move together. The verdict rule
+  itself is the registered one (mean net excess > 0 and more than 50% of
+  picks with net excess > 0).
+- Picks from later rebalances stay in the running numbers (`completed`,
+  `mean_net`, `hit_rate`) as information only. They cannot change the final
+  verdict.
+- Until 30 picks have completed the verdict stays `DATA_TIDAK_CUKUP`.
+- Nothing is stored: `Evaluation/v2_evaluation.py` derives the cohort and
+  the verdict from `v2_rankings` and prices on every run, and reports the
+  cohort as `final` (`signal_date`, `completed`, `mean_net`, `hit_rate`).
+  `Tests/test_v2_evaluation.py` checks that later picks do not move it.
+- v1 is not affected and this rule is not applied to it retroactively.
+
+Honest status when this was written: the latest published dashboard
+snapshot showed 0 completed v2 and 0 completed v3 picks in both markets, so
+the rule was fixed before any v2 or v3 outcome existed in that snapshot. The
+data behind the live database was not inspected for this change.

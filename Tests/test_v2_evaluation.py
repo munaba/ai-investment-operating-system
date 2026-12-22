@@ -53,13 +53,35 @@ def test_repeat_picks_pay_no_cost() -> None:
     assert (second["net_excess"] == second["excess"]).all()
 
 
+def _done(dates: list[str], net: float) -> pd.DataFrame:
+    return pd.DataFrame({"status": "complete", "signal_date": dates, "excess": net, "net_excess": net})
+
+
 def test_verdict_needs_thirty_completed_picks() -> None:
-    picks = pd.DataFrame({"status": ["complete"] * 29, "excess": [0.01] * 29, "net_excess": [0.01] * 29})
-    assert ev._summary(picks)["verdict"] == ev.INSUFFICIENT
-    picks = pd.DataFrame({"status": ["complete"] * 30, "excess": [0.01] * 30, "net_excess": [0.01] * 30})
-    assert ev._summary(picks)["verdict"] == "PASS"
-    picks["net_excess"] = [-0.01] * 30
-    assert ev._summary(picks)["verdict"] == "FAIL"
+    assert ev._summary(_done(["2026-12-01"] * 29, 0.01))["verdict"] == ev.INSUFFICIENT
+    assert ev._summary(_done(["2026-12-01"] * 30, 0.01))["verdict"] == "PASS"
+    assert ev._summary(_done(["2026-12-01"] * 30, -0.01))["verdict"] == "FAIL"
+
+
+def test_final_verdict_is_frozen_at_the_rebalance_reaching_thirty() -> None:
+    # 10 picks per rebalance: the third rebalance brings the total to 30.
+    base = ["2026-12-01"] * 10 + ["2027-01-01"] * 10 + ["2027-02-01"] * 10
+    first = ev._summary(_done(base, 0.01))
+    assert first["verdict"] == "PASS" and first["final"]["signal_date"] == "2027-02-01"
+    # A newer, terrible rebalance changes the running numbers, not the verdict.
+    later = pd.concat([_done(base, 0.01), _done(["2027-03-01"] * 10 * 5, -0.5)], ignore_index=True)
+    after = ev._summary(later)
+    assert after["verdict"] == "PASS" and after["final"] == first["final"]
+    assert after["mean_net"] < 0 < first["mean_net"]
+    # Same for FAIL: later good picks do not rescue it.
+    failed = ev._summary(pd.concat([_done(base, -0.01), _done(["2027-03-01"] * 50, 0.5)], ignore_index=True))
+    assert failed["verdict"] == "FAIL"
+
+
+def test_cohort_includes_the_whole_rebalance_that_crosses_thirty() -> None:
+    dates = ["2026-12-01"] * 25 + ["2027-01-01"] * 10  # 35 picks reach 30 on the second rebalance
+    out = ev._summary(_done(dates, 0.01))
+    assert out["final"]["completed"] == 35
 
 
 def test_evaluate_reports_each_market_and_version() -> None:

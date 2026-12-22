@@ -14,7 +14,10 @@ pick:
 A pick whose exit close does not exist yet (or is dated today, a live
 quote) is pending. Verdict per market and version: fewer than 30 completed
 picks -> DATA_TIDAK_CUKUP; else PASS if mean net excess > 0 and more than
-50% of picks have positive net excess; else FAIL.
+50% of picks have positive net excess; else FAIL. The verdict is frozen: it
+is judged on the picks up to the earliest rebalance that brings the
+cumulative completed count to 30; later picks only change the running
+numbers (see "2026-12-22 addendum").
 
     python Evaluation/v2_evaluation.py [--db PATH]
 """
@@ -57,7 +60,21 @@ def load_rebalances(db_path: Path) -> pd.DataFrame:
         )
 
 
+def _frozen_cohort(done: pd.DataFrame) -> pd.DataFrame | None:
+    """Completed picks up to and including the earliest rebalance at which the
+    cumulative completed count reaches MIN_COMPLETED; None before that."""
+    counts = done.groupby("signal_date").size().sort_index().cumsum()
+    reached = counts[counts >= MIN_COMPLETED]
+    if reached.empty:
+        return None
+    return done[done["signal_date"] <= reached.index[0]]
+
+
 def _summary(picks: pd.DataFrame) -> dict:
+    """Running numbers plus a frozen verdict (Docs/SIGNAL_EVALUATION.md,
+    "2026-12-22 addendum"): the verdict is judged once, on the cohort above,
+    so picks completed later never change it. Derived from the data on every
+    call, nothing is stored."""
     done = picks[picks["status"] == "complete"]
     n = len(done)
     out = {"completed": n, "pending": int((picks["status"] == "pending").sum())}
@@ -65,12 +82,15 @@ def _summary(picks: pd.DataFrame) -> dict:
         out["mean_net"] = float(done["net_excess"].mean())
         out["mean_excess"] = float(done["excess"].mean())
         out["hit_rate"] = float((done["net_excess"] > 0).mean())
-    if n < MIN_COMPLETED:
+    cohort = _frozen_cohort(done)
+    if cohort is None:
         out["verdict"] = INSUFFICIENT
-    elif out["mean_net"] > 0 and out["hit_rate"] > 0.5:
-        out["verdict"] = "PASS"
-    else:
-        out["verdict"] = "FAIL"
+        return out
+    mean_net = float(cohort["net_excess"].mean())
+    hit_rate = float((cohort["net_excess"] > 0).mean())
+    out["verdict"] = "PASS" if mean_net > 0 and hit_rate > 0.5 else "FAIL"
+    out["final"] = {"signal_date": str(cohort["signal_date"].max()), "completed": len(cohort),
+                    "mean_net": mean_net, "hit_rate": hit_rate}
     return out
 
 
