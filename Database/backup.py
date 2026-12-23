@@ -219,6 +219,10 @@ def restore_backup(backup_path: Path, target_db_path: Path) -> Path:
             f"Refusing to restore: '{backup_path}' is missing or is not a valid SQLite backup."
         )
     target_db_path.parent.mkdir(parents=True, exist_ok=True)
+    # A -wal/-shm left by the old database would be replayed on top of the
+    # restored file on the next open, bringing the old data back.
+    for suffix in ("-wal", "-shm"):
+        Path(f"{target_db_path}{suffix}").unlink(missing_ok=True)
     shutil.copyfile(str(backup_path), str(target_db_path))
     logger.info("Database restored: '%s' -> '%s'", backup_path, target_db_path)
     return target_db_path

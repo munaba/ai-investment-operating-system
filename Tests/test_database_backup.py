@@ -238,6 +238,40 @@ def scenario_6_restore_recovers_data() -> None:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def scenario_6b_restore_ignores_stale_wal() -> None:
+    print("\n[Scenario 6b] restore_backup() is not undone by a leftover -wal file")
+    tmp_dir = Path(tempfile.mkdtemp(prefix="backup_test_6b_"))
+    try:
+        db_path = tmp_dir / "live.db"
+        crashed_path = tmp_dir / "crashed.db"
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA wal_autocheckpoint=0")
+            conn.execute("CREATE TABLE t (n INTEGER)")
+            conn.executemany("INSERT INTO t VALUES (?)", [(i,) for i in range(50)])
+            conn.commit()
+            backup_path = create_backup(db_path)
+            conn.execute("INSERT INTO t VALUES (99)")
+            conn.commit()
+            # Copy while the connection is open: what a killed process leaves behind.
+            for suffix in ("", "-wal", "-shm"):
+                shutil.copyfile(f"{db_path}{suffix}", f"{crashed_path}{suffix}")
+        finally:
+            conn.close()
+
+        restore_backup(backup_path, crashed_path)
+
+        conn = sqlite3.connect(str(crashed_path))
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM t").fetchone()[0]
+        finally:
+            conn.close()
+        check(count == 50, f"restored database holds the backup's 50 rows, got {count}")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def scenario_7_cli_end_to_end() -> None:
     print("\n[Scenario 7] 'python main.py backup' end to end (success and clean failure)")
     tmp_dir = Path(tempfile.mkdtemp(prefix="backup_test_7_"))
@@ -325,6 +359,7 @@ def main_test_runner() -> int:
     scenario_4_source_unmodified()
     scenario_5_verify_rejects_bad_backup()
     scenario_6_restore_recovers_data()
+    scenario_6b_restore_ignores_stale_wal()
     scenario_7_cli_end_to_end()
     scenario_8_manual_only_never_automatic()
 

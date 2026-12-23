@@ -3,7 +3,7 @@
 ## Database Migrations
 
 ### Order (CRITICAL)
-1. **BACKUP FIRST** - Before any migration on live DB, create a backup (use SQLite backup API or copy `data/investment_platform.db`).
+1. **BACKUP FIRST** - Before any migration on live DB, create a backup with `python main.py backup`. Do not copy the `.db` file by hand: in WAL mode, recent data can still sit in the `-wal` file.
 2. **Run migrations BEFORE any scan** - `python main.py init` must be run before `python main.py scan` or any operation that inserts into `ranking_snapshots`.
 3. **Verify** - Confirm migration applied (check `schema_migrations` table for expected version).
 
