@@ -419,6 +419,7 @@ class IDXDailyScheduler:
                 raising on failure. Never called more than once here.
         """
         started_at = now.isoformat()
+        previous = self._state_repo.get(job_type, trading_date)  # read before start() clears it
         self._state_repo.start(job_type, trading_date, started_at=started_at)
         self._audit.record(
             "job_started",
@@ -432,12 +433,13 @@ class IDXDailyScheduler:
             # etc.) must be caught here so one job's failure never
             # aborts the rest of this tick's jobs.
             finished_at = now.isoformat()
-            row = self._state_repo.get(job_type, trading_date)
-            attempt = row.attempt if row is not None else 1
-            backoff_seconds = min(
-                self._retry_base_seconds * (2 ** max(attempt - 1, 0)),
-                self._retry_max_seconds,
-            )
+            # ``attempt`` counts successful runs too, so double the previous
+            # failure's delay instead; any other previous state starts over.
+            backoff_seconds = self._retry_base_seconds
+            if previous is not None and previous.status == JOB_STATUS_FAILED and previous.next_retry_at:
+                last_delay = _parse_iso8601(previous.next_retry_at) - _parse_iso8601(previous.finished_at)
+                backoff_seconds = 2 * last_delay.total_seconds()
+            backoff_seconds = min(backoff_seconds, self._retry_max_seconds)
             next_retry_at = (now + timedelta(seconds=backoff_seconds)).isoformat()
             # Persisted and later published on the public dashboard.
             error_text = redact_secrets(exc, limit=500)

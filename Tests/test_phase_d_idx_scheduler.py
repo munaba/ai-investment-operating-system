@@ -473,6 +473,30 @@ def scenario_e_retry_backoff():
 
 
 # ---------------------------------------------------------------------
+def scenario_e2_backoff_counts_consecutive_failures():
+    print("\n[Scenario E2] backoff counts consecutive failures only")
+    with scenario_tempdir() as tmp:
+        stack = _build_stack(Path(tmp) / "phase_d.db", retry_base_seconds=60.0, retry_max_seconds=200.0)
+        scheduler, state_repo = stack["scheduler"], stack["state_repo"]
+        now = SESSION_OPEN_UTC(*_MON)
+
+        def run(ok: bool) -> Optional[float]:
+            def work():
+                if not ok:
+                    raise RuntimeError("boom")
+            scheduler._attempt(JOB_MARKET_CLOSE_RECAP, _MON_ISO, now, work)
+            nxt = state_repo.get(JOB_MARKET_CLOSE_RECAP, _MON_ISO).next_retry_at
+            return None if nxt is None else (datetime.fromisoformat(nxt) - now).total_seconds()
+
+        for _ in range(7):
+            run(True)
+        check(run(False) == 60.0, "first failure after 7 successes waits the base delay")
+        check([run(False), run(False)] == [120.0, 200.0], "consecutive failures double up to the ceiling")
+        run(True)
+        check(run(False) == 60.0, "a success resets the backoff")
+
+
+# ---------------------------------------------------------------------
 # Scenario F -- notification dedup/rate-limit
 # ---------------------------------------------------------------------
 
@@ -759,6 +783,7 @@ def main() -> int:
     scenario_c3_session_scan_interval_tolerance()
     scenario_d_data_health_check()
     scenario_e_retry_backoff()
+    scenario_e2_backoff_counts_consecutive_failures()
     scenario_f_notification_dedup()
     scenario_g_degradation_recovery()
     scenario_g2_uncovered_year_alert()
