@@ -11,6 +11,8 @@ if scans.empty:
     st.info("No scans recorded yet.")
     st.stop()
 
+st.info("The v1 scanner failed its registered test and was retired in December 2026. These scans are history.")
+
 scan_times = sorted(scans["scan_time"].unique(), reverse=True)
 selected_time = st.selectbox(
     "Scan",

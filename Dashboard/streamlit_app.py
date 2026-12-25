@@ -32,13 +32,13 @@ page = st.navigation(
                 help="Trend signal for IDX and US: current picks, latest ranking and track record.",
             ),
         ],
-        "v1 scanner (comparison)": [
+        "v1 scanner (retired)": [
             st.Page(
                 "app_pages/scans.py",
                 title="Scans",
                 icon=":material/query_stats:",
                 url_path="scans",
-                help="Every recorded watchlist scan: ranking, recommendation, confidence and the evidence behind it.",
+                help="Every scan up to the retirement of v1 in December 2026: ranking, recommendation, confidence and the evidence behind it.",
             ),
             st.Page(
                 "app_pages/stock.py",

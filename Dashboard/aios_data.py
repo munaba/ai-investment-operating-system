@@ -135,13 +135,6 @@ def require_snapshot() -> Snapshot:
     return snapshot
 
 
-def latest_scan(snapshot: Snapshot) -> pd.DataFrame:
-    scans = snapshot.table("ranking_snapshots")
-    if scans.empty:
-        return scans
-    return scans[scans["scan_time"] == scans["scan_time"].max()].sort_values("rank")
-
-
 def format_time(value: pd.Timestamp | None) -> str:
     if value is None or pd.isna(value):
         return "—"

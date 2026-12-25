@@ -8,6 +8,8 @@ Run with the dashboard environment (needs streamlit):
 import json
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
 
 pytest.importorskip("streamlit")
@@ -86,3 +88,23 @@ def test_page_survives_null_columns(page: str, monkeypatch, tmp_path: Path) -> N
     path.write_text(json.dumps(snapshot), encoding="utf-8")
     at = _run(page, monkeypatch, path)
     assert not at.exception, [e.value for e in at.exception]
+
+
+@pytest.mark.parametrize("sessions_ago, warns", [(1, False), (5, True)])
+def test_overview_warns_when_the_ranking_is_old(sessions_ago: int, warns: bool, monkeypatch, tmp_path: Path) -> None:
+    """The warning followed the v1 scans; without them it must follow the v2 ranking."""
+    today = pd.Timestamp.now(tz="Asia/Jakarta").date()
+    signal_date = str(np.busday_offset(today, -sessions_ago, roll="backward"))
+    path = tmp_path / "snapshot.json"
+    path.write_text(json.dumps({
+        "exported_at": "2026-12-25T08:00:00+00:00",
+        "migrations": {"applied": [1], "expected": [1]},
+        "market_holidays": [],
+        "tables": {"v2_rankings": [
+            {"market": "idx", "signal_date": signal_date, "symbol": s, "rank": i, "score": 0.1, "is_rebalance": 1,
+             "picked": 1, "model_version": "v2.0"} for i, s in enumerate(("BBCA", "BBRI"), 1)
+        ]},
+    }), encoding="utf-8")
+    at = _run("app_pages/overview.py", monkeypatch, path)
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("trading days old" in w.value for w in at.warning) is warns
