@@ -1,12 +1,10 @@
+import pandas as pd
 import streamlit as st
 from aios_data import format_time, require_snapshot
 from ui import page_footer
 
 snapshot = require_snapshot()
 accounts = snapshot.table("accounts")
-positions = snapshot.table("positions")
-trades = snapshot.table("trades")
-equity_history = snapshot.table("portfolio_snapshots")
 
 st.caption("Simulated · no real orders")
 
@@ -14,21 +12,36 @@ if accounts.empty:
     st.info("No paper account has been created yet.")
     st.stop()
 
-account = accounts.iloc[0]
+names = accounts["account_id"].tolist()
+default = names.index("paper") if "paper" in names else 0
+account_id = names[default] if len(names) == 1 else st.selectbox("Account", names, index=default)
+account = accounts[accounts["account_id"] == account_id].iloc[0]
+
+
+def _of_account(table: str) -> pd.DataFrame:
+    rows = snapshot.table(table)
+    return rows[rows["account_id"] == account_id] if "account_id" in rows else rows
+
+
+def _money(value: float) -> str:
+    return f"Rp {value:,.0f}" if account["currency"] == "IDR" else f"{account['currency']} {value:,.2f}"
+
+
+positions, trades, equity_history = (_of_account(t) for t in ("positions", "trades", "portfolio_snapshots"))
 if positions.empty and trades.empty and equity_history.empty:
     # One honest line instead of five identical tiles and three empty tables.
     with st.container(border=True):
         st.markdown("**No paper trades yet**")
-        st.markdown(f"Starting balance **Rp {account['equity']:,.0f}**")
+        st.markdown(f"Starting balance **{_money(account['equity'])}**")
         st.page_link("app_pages/briefs.py", label="See the decision briefs", icon=":material/arrow_forward:")
     page_footer()
     st.stop()
 
 with st.container(horizontal=True):
-    st.metric("Cash", f"Rp {account['cash']:,.0f}", border=True)
-    st.metric("Equity", f"Rp {account['equity']:,.0f}", border=True)
-    st.metric("Buying power", f"Rp {account['buying_power']:,.0f}", border=True)
-    open_positions = int((positions["status"] == "OPEN").sum()) if not positions.empty else 0
+    st.metric("Cash", _money(account["cash"]), border=True)
+    st.metric("Equity", _money(account["equity"]), border=True)
+    st.metric("Buying power", _money(account["buying_power"]), border=True)
+    open_positions = int((positions["status"] == "open").sum()) if not positions.empty else 0
     st.metric("Open positions", open_positions, border=True)
     st.metric("Trades", len(trades), border=True)
 

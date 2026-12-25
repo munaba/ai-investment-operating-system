@@ -95,9 +95,6 @@ from Database.sqlite_database import SQLiteDatabase  # noqa: E402
 from Repository.persistence.account_repository import AccountRepository  # noqa: E402
 from Repository.persistence.audit_event_repository import AuditEventRepository  # noqa: E402
 from Repository.persistence.brief_approval_repository import BriefApprovalRepository  # noqa: E402
-from Repository.persistence.daily_performance_repository import (  # noqa: E402
-    DailyPerformanceRepository,
-)
 from Repository.persistence.decision_brief_repository import DecisionBriefRepository  # noqa: E402
 from Repository.persistence.final_review_record_repository import (  # noqa: E402
     FinalReviewRecordRepository,
@@ -216,7 +213,6 @@ class Fixture:
         self.trade_repo = TradeRepository(self.manager)
         self.position_repo = PositionRepository(self.manager)
         self.snapshot_repo = PortfolioSnapshotRepository(self.manager)
-        self.daily_perf_repo = DailyPerformanceRepository(self.manager)
         self.feedback_repo = OperatorFeedbackRepository(self.manager)
         self.record_repo = FinalReviewRecordRepository(self.manager)
 
@@ -231,7 +227,6 @@ class Fixture:
             journal_repository=self.journal_repo,
             paper_review_service=None,
             reconciliation_engine=None,
-            daily_performance_repository=self.daily_perf_repo,
             portfolio_snapshot_repository=self.snapshot_repo,
         )
 

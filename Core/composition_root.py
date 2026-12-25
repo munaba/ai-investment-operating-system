@@ -132,7 +132,6 @@ from Business.risk_ledger_policy import RiskLedgerPolicy
 from Business.idx_market_calendar import load_idx_market_calendar
 from Business.data_freshness_policy import load_data_freshness_policy
 from Business.notification_dedup_policy import load_notification_dedup_policy
-from Repository.persistence.daily_performance_repository import DailyPerformanceRepository
 from Repository.persistence.decision_brief_repository import DecisionBriefRepository
 from Repository.persistence.journal_repository import JournalRepository
 from Repository.persistence.brief_approval_repository import BriefApprovalRepository
@@ -2073,8 +2072,6 @@ def _build_sustained_use_review_service(
     telegram_command_audit_repository = TelegramCommandAuditRepository(database_manager)
     decision_brief_repository = DecisionBriefRepository(database_manager)
     journal_repository = JournalRepository(database_manager)
-    daily_performance_repository = DailyPerformanceRepository(database_manager)
-
     return SustainedUseReviewService(
         observation_window_repository=window_repository,
         scheduler_state_repository=scheduler_state_repository,
@@ -2085,7 +2082,6 @@ def _build_sustained_use_review_service(
         journal_repository=journal_repository,
         paper_review_service=paper_review_service,
         reconciliation_engine=reconciliation_engine,
-        daily_performance_repository=daily_performance_repository,
         portfolio_snapshot_repository=portfolio_snapshot_repository,
     )
 

@@ -27,7 +27,7 @@ Covers:
   rendered report exactly as given;
 * every source record's real id/timestamp (SchedulerJobRun,
   AuditEvent, TelegramCommandAudit, DecisionBrief, JournalEntry,
-  DailyPerformance) remains traceable in the rendered text;
+  PortfolioSnapshot) remains traceable in the rendered text;
 * restart-safety: a brand-new service+report-service pair (fresh
   repositories, fresh DatabaseManager, same on-disk file) reproduces
   an identical report body (modulo the review's own
@@ -84,9 +84,6 @@ from Database.sqlite_database import SQLiteDatabase  # noqa: E402
 from Repository.persistence.account_repository import AccountRepository  # noqa: E402
 from Repository.persistence.audit_event_repository import AuditEventRepository  # noqa: E402
 from Repository.persistence.brief_approval_repository import BriefApprovalRepository  # noqa: E402
-from Repository.persistence.daily_performance_repository import (  # noqa: E402
-    DailyPerformanceRepository,
-)
 from Repository.persistence.decision_brief_repository import DecisionBriefRepository  # noqa: E402
 from Repository.persistence.journal_repository import JournalRepository  # noqa: E402
 from Repository.persistence.notification_dedup_repository import (  # noqa: E402
@@ -187,7 +184,6 @@ class Fixture:
         self.trade_repo = TradeRepository(self.manager)
         self.position_repo = PositionRepository(self.manager)
         self.snapshot_repo = PortfolioSnapshotRepository(self.manager)
-        self.daily_perf_repo = DailyPerformanceRepository(self.manager)
 
     def build_review_service(
         self,
@@ -195,7 +191,6 @@ class Fixture:
         with_optional: bool = True,
         with_paper_review: bool = True,
         with_reconciliation: bool = True,
-        with_daily_performance: bool = True,
         with_portfolio_snapshots: bool = True,
     ) -> SustainedUseReviewService:
         paper_review_service = None
@@ -227,7 +222,6 @@ class Fixture:
             journal_repository=self.journal_repo if with_optional else None,
             paper_review_service=paper_review_service,
             reconciliation_engine=reconciliation_engine,
-            daily_performance_repository=self.daily_perf_repo if with_daily_performance else None,
             portfolio_snapshot_repository=self.snapshot_repo if with_portfolio_snapshots else None,
         )
 
@@ -269,7 +263,7 @@ def scenario_empty_window_report():
         fx.open_window("2026-08-24T00:00:00", "2026-09-23T23:59:59")
         review_service = fx.build_review_service(
             with_optional=False, with_paper_review=False, with_reconciliation=False,
-            with_daily_performance=False, with_portfolio_snapshots=False,
+            with_portfolio_snapshots=False,
         )
         result = review_service.generate_review()
 
@@ -326,13 +320,9 @@ def scenario_populated_window_report():
             payload={"alert_type": "data_freshness"},
         )
 
-        fx.daily_perf_repo.create(
-            account_id="paper-id",
-            start_timestamp="2026-08-25T00:00:00+00:00",
-            end_timestamp="2026-08-25T23:59:59+00:00",
-            realized_result=12345.0, unrealized_result=0.0, fees=0.0, tax=0.0,
-            net_result=12345.0, drawdown=-500.0, number_of_executions=1,
-            timestamp="2026-08-26T00:00:00+00:00",
+        fx.snapshot_repo.create(
+            account_id="paper-id", cash=12_345.0, market_value=0.0, equity=12_345.0, realized_pnl=0.0,
+            unrealized_pnl=0.0, drawdown=0.25, timestamp="2026-08-25T03:00:00+00:00", valuation_status=None,
         )
 
         review_service = fx.build_review_service()
@@ -346,8 +336,8 @@ def scenario_populated_window_report():
         check("status=SUCCESS" in text, "a real SUCCESS job status renders")
         check("detail='provider timeout'" in text, "a real failure detail renders verbatim")
         check("2026-08-25T03:00:00+00:00" in text, "a real audit_events.created_at timestamp renders verbatim")
-        check("net_result=12345.0" in text, "a real DailyPerformance.net_result renders verbatim, unrounded")
-        check("drawdown=-500.0" in text, "a real DailyPerformance.drawdown renders verbatim")
+        check("equity=12345.0" in text, "a real PortfolioSnapshot.equity renders verbatim, unrounded")
+        check("drawdown=0.25" in text, "a real PortfolioSnapshot.drawdown renders verbatim")
         check(result.overall_evidence_status in text, "overall_evidence_status renders in the header")
 
 
@@ -369,7 +359,7 @@ def scenario_exact_values_preserved():
 
         review_service = fx.build_review_service(
             with_optional=False, with_paper_review=False, with_reconciliation=False,
-            with_daily_performance=False, with_portfolio_snapshots=False,
+            with_portfolio_snapshots=False,
         )
         result = review_service.generate_review()
 
@@ -401,7 +391,7 @@ def scenario_limitation_states_preserved():
         fx.open_window("2026-08-24T00:00:00", "2026-09-23T23:59:59")
         review_service = fx.build_review_service(
             with_optional=False, with_paper_review=False, with_reconciliation=False,
-            with_daily_performance=False, with_portfolio_snapshots=False,
+            with_portfolio_snapshots=False,
         )
         result = review_service.generate_review()
 
@@ -442,7 +432,7 @@ def scenario_traceability_preserved():
 
         review_service = fx.build_review_service(
             with_optional=True, with_paper_review=False, with_reconciliation=False,
-            with_daily_performance=False, with_portfolio_snapshots=False,
+            with_portfolio_snapshots=False,
         )
         result = review_service.generate_review()
 
@@ -481,7 +471,7 @@ def scenario_restart_identical_report():
 
         review_service_1 = fx.build_review_service(
             with_optional=False, with_paper_review=False, with_reconciliation=False,
-            with_daily_performance=False, with_portfolio_snapshots=False,
+            with_portfolio_snapshots=False,
         )
         result_1 = review_service_1.generate_review()
         report_1 = SustainedUseReportService().build_report(result_1)
@@ -491,7 +481,7 @@ def scenario_restart_identical_report():
         fx2 = Fixture(db_path)
         review_service_2 = fx2.build_review_service(
             with_optional=False, with_paper_review=False, with_reconciliation=False,
-            with_daily_performance=False, with_portfolio_snapshots=False,
+            with_portfolio_snapshots=False,
         )
         result_2 = review_service_2.generate_review()
         report_2 = SustainedUseReportService().build_report(result_2)

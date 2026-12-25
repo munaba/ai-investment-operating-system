@@ -76,9 +76,6 @@ from Database.sqlite_database import SQLiteDatabase  # noqa: E402
 from Repository.persistence.account_repository import AccountRepository  # noqa: E402
 from Repository.persistence.audit_event_repository import AuditEventRepository  # noqa: E402
 from Repository.persistence.brief_approval_repository import BriefApprovalRepository  # noqa: E402
-from Repository.persistence.daily_performance_repository import (  # noqa: E402
-    DailyPerformanceRepository,
-)
 from Repository.persistence.decision_brief_repository import DecisionBriefRepository  # noqa: E402
 from Repository.persistence.journal_repository import JournalRepository  # noqa: E402
 from Repository.persistence.notification_dedup_repository import (  # noqa: E402
@@ -178,7 +175,6 @@ class Fixture:
         self.trade_repo = TradeRepository(self.manager)
         self.position_repo = PositionRepository(self.manager)
         self.snapshot_repo = PortfolioSnapshotRepository(self.manager)
-        self.daily_perf_repo = DailyPerformanceRepository(self.manager)
 
     def build_service(
         self,
@@ -186,7 +182,6 @@ class Fixture:
         with_optional: bool = True,
         with_paper_review: bool = True,
         with_reconciliation: bool = True,
-        with_daily_performance: bool = True,
         with_portfolio_snapshots: bool = True,
     ) -> SustainedUseReviewService:
         paper_review_service = None
@@ -218,7 +213,6 @@ class Fixture:
             journal_repository=self.journal_repo if with_optional else None,
             paper_review_service=paper_review_service,
             reconciliation_engine=reconciliation_engine,
-            daily_performance_repository=self.daily_perf_repo if with_daily_performance else None,
             portfolio_snapshot_repository=self.snapshot_repo if with_portfolio_snapshots else None,
         )
 
@@ -259,7 +253,7 @@ def scenario_empty_active_window():
         fx = _fresh_fixture(tmp)
         fx.open_window("2026-08-24T00:00:00", "2026-09-23T23:59:59")
         service = fx.build_service(with_optional=False, with_paper_review=False,
-                                    with_reconciliation=False, with_daily_performance=False,
+                                    with_reconciliation=False,
                                     with_portfolio_snapshots=False)
 
         result = service.generate_review()
@@ -289,7 +283,7 @@ def scenario_empty_active_window():
         check(result.paper_reconciliation.status == STATUS_NOT_AVAILABLE,
               "paper_reconciliation is NOT_AVAILABLE with no reconciliation_engine/account_id")
         check(result.drawdown_process.status == STATUS_NOT_AVAILABLE,
-              "drawdown_process is NOT_AVAILABLE with no daily_performance_repository/account_id")
+              "drawdown_process is NOT_AVAILABLE with no account_id")
         check(result.strategy_regime.status == STATUS_NOT_AVAILABLE,
               "strategy_regime is NOT_AVAILABLE with no PaperReviewService/account_id")
 
@@ -315,7 +309,7 @@ def scenario_no_window_raises():
     with scenario_tempdir() as tmp:
         fx = _fresh_fixture(tmp)
         service = fx.build_service(with_optional=False, with_paper_review=False,
-                                    with_reconciliation=False, with_daily_performance=False,
+                                    with_reconciliation=False,
                                     with_portfolio_snapshots=False)
         try:
             service.generate_review()
@@ -369,7 +363,7 @@ def scenario_scheduler_availability_evidence():
         )
 
         service = fx.build_service(with_optional=False, with_paper_review=False,
-                                    with_reconciliation=False, with_daily_performance=False,
+                                    with_reconciliation=False,
                                     with_portfolio_snapshots=False)
         result = service.generate_review()
 
@@ -409,7 +403,7 @@ def scenario_freshness_evidence():
         )
 
         service = fx.build_service(with_optional=False, with_paper_review=False,
-                                    with_reconciliation=False, with_daily_performance=False,
+                                    with_reconciliation=False,
                                     with_portfolio_snapshots=False)
         result = service.generate_review()
 
@@ -465,7 +459,7 @@ def scenario_alert_dedup_evidence():
         )
 
         service = fx.build_service(with_optional=True, with_paper_review=False,
-                                    with_reconciliation=False, with_daily_performance=False,
+                                    with_reconciliation=False,
                                     with_portfolio_snapshots=False)
         result = service.generate_review()
 
@@ -507,7 +501,7 @@ def scenario_telegram_command_evidence():
         )
 
         service = fx.build_service(with_optional=True, with_paper_review=False,
-                                    with_reconciliation=False, with_daily_performance=False,
+                                    with_reconciliation=False,
                                     with_portfolio_snapshots=False)
         result = service.generate_review()
 
@@ -561,7 +555,7 @@ def scenario_plan_journal_and_paper_linkage():
         fx.approval_repo.create(brief.brief_id, order.order_id, trade.trade_id, approved_at="2026-08-26T02:06:00+00:00")
 
         service = fx.build_service(with_optional=True, with_paper_review=True,
-                                    with_reconciliation=False, with_daily_performance=False,
+                                    with_reconciliation=False,
                                     with_portfolio_snapshots=True)
         result = service.generate_review(account_id="paper-id")
 
@@ -599,14 +593,14 @@ def scenario_reconciliation_available_and_unavailable():
         fx.seed_account("paper-id")
 
         service_no_engine = fx.build_service(with_optional=False, with_paper_review=False,
-                                              with_reconciliation=False, with_daily_performance=False,
+                                              with_reconciliation=False,
                                               with_portfolio_snapshots=False)
         result_no_engine = service_no_engine.generate_review(account_id="paper-id")
         check(result_no_engine.paper_reconciliation.status == STATUS_NOT_AVAILABLE,
               "paper_reconciliation is NOT_AVAILABLE when no reconciliation_engine is supplied")
 
         service = fx.build_service(with_optional=False, with_paper_review=False,
-                                    with_reconciliation=True, with_daily_performance=False,
+                                    with_reconciliation=True,
                                     with_portfolio_snapshots=False)
         result = service.generate_review(account_id="paper-id", starting_cash=100_000_000.0)
         check(result.paper_reconciliation.status == STATUS_AVAILABLE,
@@ -633,31 +627,33 @@ def scenario_drawdown_available_and_unavailable():
         fx.seed_account("paper-id")
 
         service_no_repo = fx.build_service(with_optional=False, with_paper_review=False,
-                                            with_reconciliation=False, with_daily_performance=False,
+                                            with_reconciliation=False,
                                             with_portfolio_snapshots=False)
         result_no_repo = service_no_repo.generate_review(account_id="paper-id")
         check(result_no_repo.drawdown_process.status == STATUS_NOT_AVAILABLE,
-              "drawdown_process is NOT_AVAILABLE with no daily_performance_repository")
+              "drawdown_process is NOT_AVAILABLE with no portfolio_snapshot_repository")
 
         service = fx.build_service(with_optional=False, with_paper_review=False,
-                                    with_reconciliation=False, with_daily_performance=True,
-                                    with_portfolio_snapshots=False)
+                                    with_reconciliation=False,
+                                    with_portfolio_snapshots=True)
         result_empty = service.generate_review(account_id="paper-id")
         check(result_empty.drawdown_process.status == STATUS_INSUFFICIENT_DATA,
               "drawdown_process is INSUFFICIENT_DATA when the repository exists but has no in-window rows")
 
-        fx.daily_perf_repo.create(
-            account_id="paper-id",
-            start_timestamp="2026-08-25T00:00:00+00:00",
-            end_timestamp="2026-08-25T23:59:59+00:00",
-            realized_result=10000.0, unrealized_result=0.0, fees=500.0, tax=0.0,
-            net_result=9500.0, drawdown=0.02, number_of_executions=1,
-            timestamp="2026-08-26T00:00:00+00:00",
-        )
+        def snapshot(timestamp, drawdown):
+            fx.snapshot_repo.create(
+                account_id="paper-id", cash=9_500.0, market_value=0.0, equity=9_500.0, realized_pnl=9_500.0,
+                unrealized_pnl=0.0, drawdown=drawdown, timestamp=timestamp, valuation_status=None,
+            )
+
+        # The window is 24 Aug 00:00 to 23 Sep 23:59 in Jakarta, seven hours ahead of UTC.
+        snapshot("2026-08-23T16:59:00+00:00", 0.01)  # 23 Aug 23:59 WIB: before
+        snapshot("2026-08-23T17:00:00.5+00:00", 0.02)  # 24 Aug 00:00 WIB: first moment
+        snapshot("2026-09-23T17:00:00+00:00", 0.03)  # 24 Sep 00:00 WIB: after
         result = service.generate_review(account_id="paper-id")
         check(result.drawdown_process.status == STATUS_AVAILABLE,
-              "drawdown_process is AVAILABLE once a real in-window DailyPerformance row exists")
-        check(len(result.drawdown_process.records) == 1, "the real DailyPerformance row is included")
+              "drawdown_process is AVAILABLE once a real in-window snapshot exists")
+        check(len(result.drawdown_process.records) == 1, "only the snapshot inside the local-time window is included")
         check(result.drawdown_process.records[0].drawdown == 0.02,
               "the real, persisted drawdown value is preserved verbatim, never recomputed")
 
@@ -675,14 +671,14 @@ def scenario_strategy_regime_available_and_unavailable():
         fx.seed_account("paper-id")
 
         service_no_review = fx.build_service(with_optional=False, with_paper_review=False,
-                                              with_reconciliation=False, with_daily_performance=False,
+                                              with_reconciliation=False,
                                               with_portfolio_snapshots=False)
         result_no_review = service_no_review.generate_review(account_id="paper-id")
         check(result_no_review.strategy_regime.status == STATUS_NOT_AVAILABLE,
               "strategy_regime is NOT_AVAILABLE with no PaperReviewService supplied")
 
         service = fx.build_service(with_optional=False, with_paper_review=True,
-                                    with_reconciliation=False, with_daily_performance=False,
+                                    with_reconciliation=False,
                                     with_portfolio_snapshots=False)
         result = service.generate_review(account_id="paper-id")
         check(result.strategy_regime.status == STATUS_AVAILABLE,
@@ -712,23 +708,23 @@ def scenario_exact_boundary_filtering():
         fx = _fresh_fixture(tmp)
         fx.open_window("2026-08-24T00:00:00", "2026-09-23T23:59:59")
 
-        fx.audit_repo.record("freshness_degraded", created_at="2026-08-24T00:00:00", payload={})
-        fx.audit_repo.record("freshness_recovered", created_at="2026-09-23T23:59:59", payload={})
-        fx.audit_repo.record("freshness_degraded", created_at="2026-08-23T23:59:59", payload={})
-        fx.audit_repo.record("freshness_recovered", created_at="2026-09-24T00:00:00", payload={})
+        fx.audit_repo.record("freshness_degraded", created_at="2026-08-23T17:00:00+00:00", payload={})
+        fx.audit_repo.record("freshness_recovered", created_at="2026-09-23T16:59:59+00:00", payload={})
+        fx.audit_repo.record("freshness_degraded", created_at="2026-08-23T16:59:59+00:00", payload={})
+        fx.audit_repo.record("freshness_recovered", created_at="2026-09-23T17:00:00+00:00", payload={})
 
         service = fx.build_service(with_optional=False, with_paper_review=False,
-                                    with_reconciliation=False, with_daily_performance=False,
+                                    with_reconciliation=False,
                                     with_portfolio_snapshots=False)
         result = service.generate_review()
 
         check(len(result.data_freshness.freshness_degraded_events) == 1,
               "the degraded event exactly ON start_at is included; the one just before is excluded")
-        check(result.data_freshness.freshness_degraded_events[0].created_at == "2026-08-24T00:00:00",
+        check(result.data_freshness.freshness_degraded_events[0].created_at == "2026-08-23T17:00:00+00:00",
               "the included degraded event is the exact-boundary one")
         check(len(result.data_freshness.freshness_recovered_events) == 1,
               "the recovered event exactly ON end_at is included; the one just after is excluded")
-        check(result.data_freshness.freshness_recovered_events[0].created_at == "2026-09-23T23:59:59",
+        check(result.data_freshness.freshness_recovered_events[0].created_at == "2026-09-23T16:59:59+00:00",
               "the included recovered event is the exact-boundary one")
 
 
@@ -772,7 +768,7 @@ def scenario_restart_safety():
         fx.audit_repo.record("freshness_degraded", created_at="2026-08-25T00:00:00+00:00", payload={"x": 1})
 
         service_1 = fx.build_service(with_optional=False, with_paper_review=False,
-                                      with_reconciliation=False, with_daily_performance=False,
+                                      with_reconciliation=False,
                                       with_portfolio_snapshots=False)
         result_1 = service_1.generate_review()
 
@@ -781,7 +777,7 @@ def scenario_restart_safety():
         # objects.
         fx2 = Fixture(db_path)
         service_2 = fx2.build_service(with_optional=False, with_paper_review=False,
-                                       with_reconciliation=False, with_daily_performance=False,
+                                       with_reconciliation=False,
                                        with_portfolio_snapshots=False)
         result_2 = service_2.generate_review()
 
@@ -859,14 +855,6 @@ def scenario_overall_status_complete_vs_partial():
         fx.open_window("2026-08-24T00:00:00", "2026-09-23T23:59:59")
         fx.seed_account("paper-id")
 
-        fx.daily_perf_repo.create(
-            account_id="paper-id",
-            start_timestamp="2026-08-25T00:00:00+00:00",
-            end_timestamp="2026-08-25T23:59:59+00:00",
-            realized_result=0.0, unrealized_result=0.0, fees=0.0, tax=0.0,
-            net_result=0.0, drawdown=0.0, number_of_executions=0,
-            timestamp="2026-08-26T00:00:00+00:00",
-        )
         fx.snapshot_repo.create(
             account_id="paper-id", cash=100_000_000.0, market_value=0.0, equity=100_000_000.0,
             realized_pnl=0.0, unrealized_pnl=0.0, drawdown=0.0,
@@ -879,7 +867,7 @@ def scenario_overall_status_complete_vs_partial():
         check(result.overall_evidence_status == OVERALL_COMPLETE_EVIDENCE,
               "overall_evidence_status is COMPLETE_EVIDENCE once every optional dimension is wired and populated")
 
-        service_partial = fx.build_service(with_daily_performance=False)
+        service_partial = fx.build_service(with_portfolio_snapshots=False)
         result_partial = service_partial.generate_review(account_id="paper-id", starting_cash=100_000_000.0)
         check(result_partial.overall_evidence_status == OVERALL_PARTIAL_EVIDENCE,
               "overall_evidence_status falls back to PARTIAL_EVIDENCE when even one dimension is unwired")

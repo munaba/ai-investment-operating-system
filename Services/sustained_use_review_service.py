@@ -15,7 +15,7 @@ is either:
     * a plain count/tuple derived directly from real, already-persisted
       rows (with the underlying dataclass -- ``SchedulerJobRun``,
       ``AuditEvent``, ``TelegramCommandAudit``, ``DecisionBrief``,
-      ``JournalEntry``, ``DailyPerformance`` -- preserved verbatim so
+      ``JournalEntry``, ``PortfolioSnapshot`` -- preserved verbatim so
       every item is traceable back to its own source id/timestamp), or
     * the verbatim output of an already-existing, LOCKED business
       component this service reuses read-only
@@ -69,12 +69,9 @@ any of them):
     * ``Business.reconciliation_engine.ReconciliationEngine``
       (optional, requires ``account_id``) -- paper reconciliation
       evidence, verbatim.
-    * ``Repository.persistence.daily_performance_repository.
-      DailyPerformanceRepository`` (optional, requires ``account_id``)
-      -- drawdown/process evidence, verbatim.
     * ``Repository.persistence.portfolio_snapshot_repository.
       PortfolioSnapshotRepository`` (optional, requires ``account_id``)
-      -- FRESH/STALE/UNAVAILABLE valuation evidence, verbatim.
+      -- FRESH/STALE/UNAVAILABLE valuation and drawdown evidence, verbatim.
 
 READ-ONLY GUARANTEE: every method on this class is built exclusively
 from ``.get_*``/``.list_*`` repository calls and read-only service
@@ -87,13 +84,9 @@ execution path. Restart-safe by construction: every read goes through
 a repository freshly queried on each call -- nothing is cached across
 calls or across a process restart.
 
-Window-bound filtering convention: every timestamp comparison in this
-module is a plain ISO-8601 string comparison against the window's own
-``start_at``/``end_at`` (inclusive on both ends) -- the same
-string-prefix-comparison convention already established by
-``Services.journal_service``/``Services.paper_review_service``. This
-module performs no timezone-aware re-interpretation of ``start_at``/
-``end_at`` against ``window.timezone``; see ``KNOWN_LIMITATIONS``.
+Window-bound filtering: ``start_at``/``end_at`` are local times in
+``window.timezone``; ``_utc_bounds`` converts them once, because every stored
+timestamp is UTC. Both ends are inclusive.
 ``SchedulerJobRun.trading_date`` (a bare ``YYYY-MM-DD`` date) is
 compared against the first 10 characters of ``start_at``/``end_at``
 for the same reason.
@@ -105,21 +98,21 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple, Union
+from zoneinfo import ZoneInfo
 
 from Business.reconciliation_engine import ReconciliationEngine
 from Core.exceptions import ValidationError
 from Database.models import (
     AuditEvent,
-    DailyPerformance,
     DecisionBrief,
     JournalEntry,
     NotificationDedupState,
     ObservationWindow,
+    PortfolioSnapshot,
     SchedulerJobRun,
     TelegramCommandAudit,
 )
 from Repository.persistence.audit_event_repository import AuditEventRepository
-from Repository.persistence.daily_performance_repository import DailyPerformanceRepository
 from Repository.persistence.decision_brief_repository import DecisionBriefRepository
 from Repository.persistence.journal_repository import JournalRepository
 from Repository.persistence.notification_dedup_repository import NotificationDedupRepository
@@ -180,17 +173,27 @@ _VALUATION_FRESH = "FRESH"
 _VALUATION_STALE = "STALE"
 
 KNOWN_LIMITATIONS: Tuple[str, ...] = (
-    "Every timestamp filter in this service is a plain ISO-8601 string "
-    "comparison against the window's own start_at/end_at (inclusive), "
-    "the same convention already used by JournalService/PaperReviewService "
-    "-- it does not re-interpret start_at/end_at against window.timezone "
-    "before comparing them to UTC-stamped persisted records.",
+    "No command records a brief approval yet, so the approved, linked-order "
+    "and linked-trade counts of the paper review are always 0.",
     "Strategy/market-regime breakdowns reused from PaperReviewService "
     "(when available) reflect StrategyPerformanceService/"
     "MarketRegimeAttributionService's own account-wide history, not a "
     "computation scoped to this window -- neither engine accepts a date "
     "range today.",
 )
+
+
+def _utc_bounds(window: ObservationWindow) -> Tuple[str, str]:
+    """The window as UTC strings, comparable with the stored UTC timestamps.
+    An operator types local times ("2026-08-24T00:00:00", Asia/Jakarta)."""
+
+    def utc(value: str) -> str:
+        moment = datetime.fromisoformat(value)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=ZoneInfo(window.timezone))
+        return moment.astimezone(timezone.utc).isoformat()
+
+    return utc(window.start_at), utc(window.end_at)
 
 
 @dataclass(frozen=True)
@@ -302,13 +305,13 @@ class PaperReconciliationEvidence:
 @dataclass(frozen=True)
 class DrawdownProcessEvidence:
     """Section 7 -- drawdown/process metrics. Sourced verbatim from
-    already-persisted ``DailyPerformance`` rows (Activation 5.3) whose
+    already-persisted ``PortfolioSnapshot`` rows whose
     own ``[start_timestamp, end_timestamp]`` period is fully contained
     within this observation window -- no formula is recomputed here."""
 
     status: str
     account_id: Optional[str] = None
-    records: Tuple[DailyPerformance, ...] = field(default_factory=tuple)
+    records: Tuple[PortfolioSnapshot, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)
@@ -385,7 +388,6 @@ class SustainedUseReviewService:
         journal_repository: Optional[JournalRepository] = None,
         paper_review_service: Optional[PaperReviewService] = None,
         reconciliation_engine: Optional[ReconciliationEngine] = None,
-        daily_performance_repository: Optional[DailyPerformanceRepository] = None,
         portfolio_snapshot_repository: Optional[PortfolioSnapshotRepository] = None,
     ) -> None:
         self._window_repository = observation_window_repository
@@ -397,7 +399,6 @@ class SustainedUseReviewService:
         self._journal_repository = journal_repository
         self._paper_review_service = paper_review_service
         self._reconciliation_engine = reconciliation_engine
-        self._daily_performance_repository = daily_performance_repository
         self._portfolio_snapshot_repository = portfolio_snapshot_repository
 
     # -- public API --------------------------------------------------
@@ -516,7 +517,8 @@ class SustainedUseReviewService:
     def _in_window(timestamp: Optional[str], window: ObservationWindow) -> bool:
         if timestamp is None:
             return False
-        return window.start_at <= timestamp <= window.end_at
+        start, end = _utc_bounds(window)
+        return start <= timestamp <= end
 
     @staticmethod
     def _trading_date_in_window(trading_date: str, window: ObservationWindow) -> bool:
@@ -668,7 +670,7 @@ class SustainedUseReviewService:
         if self._paper_review_service is None or account_id is None:
             return None
         return self._paper_review_service.review(
-            account_id, since=window.start_at, until=window.end_at
+            account_id, since=_utc_bounds(window)[0], until=_utc_bounds(window)[1]
         )
 
     # -- section 5: plan/journal adherence ---------------------------------
@@ -754,16 +756,12 @@ class SustainedUseReviewService:
     def _drawdown_process(
         self, window: ObservationWindow, account_id: Optional[str]
     ) -> DrawdownProcessEvidence:
-        if self._daily_performance_repository is None or account_id is None:
+        if self._portfolio_snapshot_repository is None or account_id is None:
             return DrawdownProcessEvidence(status=STATUS_NOT_AVAILABLE, account_id=account_id)
 
-        all_records = self._daily_performance_repository.list_by_account(account_id)
-        in_window = [
-            r
-            for r in all_records
-            if r.start_timestamp >= window.start_at and r.end_timestamp <= window.end_at
-        ]
-        in_window.sort(key=lambda r: r.daily_performance_id)
+        snapshots = self._portfolio_snapshot_repository.list_by_account(account_id)
+        in_window = [s for s in snapshots if self._in_window(s.timestamp, window)]
+        in_window.sort(key=lambda s: s.snapshot_id)
 
         status = STATUS_AVAILABLE if in_window else STATUS_INSUFFICIENT_DATA
         return DrawdownProcessEvidence(
