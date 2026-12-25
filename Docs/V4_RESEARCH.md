@@ -61,3 +61,11 @@ rules. A pass therefore means "register it and run it next to v2", never
 
 Reported for every candidate but not part of the decision: share of picks above
 the group, result without the best pick, turnover and worst drawdown.
+
+### Correction of the data, 2026-12-25
+
+The first IDX run ended in January 2024. The source has one row dated Sunday
+2024-01-07; it made every stock look unlisted for the next 252 sessions. Days
+on which fewer than half of the usual stocks have a row are now dropped (only
+that one). The results of the shortened run had been seen by then: no candidate
+passed. The plan is unchanged.
