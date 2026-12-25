@@ -18,10 +18,23 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(discord(?:app)?\.com/api/webhooks/)\d+/[A-Za-z0-9_-]+"), r"\1<redacted>"),
     # Google API keys (Gemini).
     (re.compile(r"AIza[0-9A-Za-z_-]{30,}"), "<redacted-google-key>"),
-    # key=/token= style query parameters (word boundary, so "monkey=" or a
-    # "turnkey=" field in ordinary text is left alone).
+    # sk-... keys (OpenAI style, also used by the local 9router gateway).
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), "<redacted-key>"),
+    (re.compile(r"(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE), r"\1<redacted>"),
+    # key=/token=/API_KEY= with a bare or quoted value (word boundary, so
+    # "monkey=" or a "turnkey=" field in ordinary text is left alone). The
+    # quotes and backslashes stay, so redacted JSON is still valid JSON.
     (
-        re.compile(r"(\b(?:api[_-]?key|access[_-]?token|token|key)=)[^&\s'\"]+", re.IGNORECASE),
+        re.compile(
+            r"(\b(?:\w*(?:api[_-]?key|token|secret|password)|key)=(?:\\?['\"])?)[^&\s'\"\\]+", re.IGNORECASE
+        ),
+        r"\1<redacted>",
+    ),
+    # "api_key": "..." as in JSON or a printed dict.
+    (
+        re.compile(
+            r"(\b\w*(?:api[_-]?key|token|secret|password)\\?['\"]\s*:\s*\\?['\"])[^'\"\\]+", re.IGNORECASE
+        ),
         r"\1<redacted>",
     ),
 )

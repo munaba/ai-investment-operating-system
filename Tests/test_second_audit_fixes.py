@@ -35,6 +35,24 @@ def app(tmp_path, monkeypatch):
         yield graph
 
 
+# --- AI provider -------------------------------------------------------------
+
+def test_chat_words_never_switch_away_from_the_chosen_provider() -> None:
+    # A fresh process: the provider registry lives as long as the process.
+    code = (
+        "from Core.composition_root import build_application\n"
+        "from Agents.requirement_inference import infer_requirement\n"
+        "app = build_application(provider_kind='ollama').__enter__()\n"
+        "assert infer_requirement('analisa saham BBCA') is not None\n"
+        "print('PROVIDERS', app.provider_manager.list())\n"
+        "print('CHART READER', app.runtime_analysis_pipeline._vision_pipeline)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], cwd=_REPO, capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=60, check=True)
+    assert "PROVIDERS ['ollama']" in result.stdout
+    assert "CHART READER None" in result.stdout  # it sends chart images to Gemini
+
+
 # --- paper trading -----------------------------------------------------------
 
 def test_paper_order_waits_for_another_writer(app, tmp_path) -> None:
@@ -139,6 +157,16 @@ def test_halted_stock_is_blocked_under_both_of_its_names(app, symbol) -> None:
     app.paper_trading_engine._halted_symbols = frozenset({"BBCA"})
     with pytest.raises(ValidationError, match="Symbol kill switch"):
         _idx(app, "BUY", "a", symbol=symbol)
+
+
+def test_doctor_does_not_print_whole_chat_ids(monkeypatch, tmp_path) -> None:
+    from Core.doctor import _check_telegram_inbound_control_plane
+    from Database.database_config import DatabaseConfig
+
+    monkeypatch.setenv("TELEGRAM_ALLOWED_CHAT_IDS", "123456789,987654321")
+    text = str(_check_telegram_inbound_control_plane(DatabaseConfig(db_path=tmp_path / "none.db")))
+    assert "2 chat id(s) authorized: ...789, ...321" in text
+    assert "123456789" not in text and "987654321" not in text
 
 
 # --- scan notifications ------------------------------------------------------

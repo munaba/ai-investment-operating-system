@@ -7,8 +7,10 @@ Run from the repository root with the AIOS virtualenv:
 
 The live database is opened with SQLite's read-only URI mode, so this script
 can never modify it. Only the tables listed in ``EXPORTED_TABLES`` are
-written; Telegram state (chat ids), raw audit payloads and free-text
-operator feedback are deliberately left out.
+written; Telegram state (chat ids), raw audit payloads, free-text operator
+feedback and anything about the operator's own money (risk limits, journal,
+position sizes in briefs) are deliberately left out: the file is public. The
+account, order and position tables only ever hold simulated paper trades.
 """
 from __future__ import annotations
 
@@ -35,7 +37,7 @@ EXPORTED_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
     )),
     "decision_briefs": ("generated_at", (
         "brief_id", "symbol", "generated_at", "status", "source_snapshot_id", "reason", "entry_price",
-        "stop_loss_price", "take_profit_price", "risk_amount", "position_size", "risk_reward_ratio",
+        "stop_loss_price", "take_profit_price", "risk_reward_ratio",
     )),
     "scheduler_job_runs": ("started_at", (
         "job_type", "trading_date", "status", "attempt", "started_at", "finished_at", "next_retry_at", "detail",
@@ -63,14 +65,6 @@ EXPORTED_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "start_timestamp", "end_timestamp", "starting_equity", "ending_equity", "realized_result",
         "unrealized_result", "fees", "tax", "net_result", "drawdown", "number_of_signals",
         "number_of_executions", "timestamp",
-    )),
-    "journal_entries": ("decided_at", (
-        "entry_id", "brief_id", "symbol", "decision", "decided_at", "risk_policy_status", "planned_r",
-        "outcome_status", "exit_price", "realized_r", "closed_at",
-    )),
-    "risk_limits": ("id", (
-        "reference_capital", "max_risk_per_trade_percent", "max_daily_loss", "max_trades_per_day",
-        "loss_streak_cooldown", "allowed_symbols", "updated_at",
     )),
     "operator_observation_windows": ("start_at", (
         "window_id", "start_at", "end_at", "timezone", "status", "created_at", "closed_at",

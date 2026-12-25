@@ -81,7 +81,7 @@ streamlit run Dashboard/streamlit_app.py          # http://localhost:8501
 ```
 
 Pages: overview (v2/v3 picks first), v2/v3 picks, v1 scanner (comparison), stock detail, v1 track record, decision briefs, paper trading, system health.
-Telegram state, raw audit payloads and free-text operator feedback are never exported.
+Telegram state, raw audit payloads, free-text operator feedback and the operator's own risk limits, journal and position sizes are never exported.
 
 ## Testing
 

@@ -10,7 +10,7 @@ briefs = snapshot.table("decision_briefs")
 with st.expander("What a decision brief is", icon=":material/info:"):
     st.caption(
         "A decision brief turns an actionable scan result into a conditional plan: entry, stop "
-        "loss, take profit and position size. The risk policy blocks the brief when any of those "
+        "loss, take profit and position size (sizes are private and not shown here). The risk policy blocks the brief when any of those "
         "inputs is missing or the data is stale; a human still approves every plan."
     )
 
@@ -19,7 +19,7 @@ if briefs.empty:
     st.stop()
 
 # Blocked briefs have no plan; make those cells empty numbers, not "None".
-numeric = ["entry_price", "stop_loss_price", "take_profit_price", "risk_reward_ratio", "risk_amount", "position_size"]
+numeric = ["entry_price", "stop_loss_price", "take_profit_price", "risk_reward_ratio"]
 briefs = briefs.assign(**{c: pd.to_numeric(briefs[c], errors="coerce") for c in numeric})
 
 with st.container(horizontal=True):
@@ -37,8 +37,6 @@ st.dataframe(
             "stop_loss_price",
             "take_profit_price",
             "risk_reward_ratio",
-            "risk_amount",
-            "position_size",
             "reason",
         ]
     ],
@@ -52,8 +50,6 @@ st.dataframe(
         "stop_loss_price": st.column_config.NumberColumn("Stop loss", format="%.1f"),
         "take_profit_price": st.column_config.NumberColumn("Take profit", format="%.1f"),
         "risk_reward_ratio": st.column_config.NumberColumn("R:R", format="%.1f"),
-        "risk_amount": st.column_config.NumberColumn("Risk (IDR)", format="%,.0f"),
-        "position_size": st.column_config.NumberColumn("Size (shares)", format="%,.0f"),
         "reason": st.column_config.TextColumn("Reason", width="large"),
     },
     alt="All decision briefs with their risk plan and policy outcome",

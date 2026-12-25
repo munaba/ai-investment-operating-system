@@ -6,6 +6,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+import pytest
+
 from Core.redaction import redact_secrets
 
 _FAKE_TOKEN = "1234567890:AAH" + "x" * 32  # Telegram token shape, not a real token
@@ -32,6 +34,24 @@ def test_other_credential_shapes_are_redacted() -> None:
     assert "AIza" + "B" * 35 not in redacted
     assert "secret123" not in redacted
     assert "q=1" in redacted
+
+
+@pytest.mark.parametrize("text", [
+    "api_key='SEKRET1234567890'", 'token="SEKRET1234567890"', "GEMINI_API_KEY=SEKRET1234567890",
+    json.dumps({"api_key": "SEKRET1234567890"}), repr({"access_token": "SEKRET1234567890"}),
+    "Authorization: Bearer SEKRET1234567890", "401 for key sk-SEKRET1234567890abcdef",
+])
+def test_quoted_json_and_header_credentials_are_redacted(text: str) -> None:
+    assert "SEKRET" not in redact_secrets(text)
+
+
+@pytest.mark.parametrize("payload", [
+    {"error": 'bad call api_key="abc123" failed'}, {"error": "token='abc123'", "tokens": 5}, {"password": "abc123"},
+])
+def test_redacted_json_is_still_valid_json(payload: dict) -> None:
+    redacted = redact_secrets(json.dumps(payload))
+    assert "abc123" not in redacted
+    assert json.loads(redacted).keys() == payload.keys()
 
 
 def test_key_pattern_needs_a_word_boundary() -> None:
@@ -147,6 +167,14 @@ def test_export_scrubs_tokens_and_drops_operator_free_text(tmp_path: Path) -> No
     data = json.loads(text)
     assert data["tables"]["accounts"][0]["cash"] == 1
     assert "redacted-telegram-token" in data["tables"]["scheduler_job_runs"][0]["detail"]
+
+
+def test_export_leaves_out_the_operators_own_money() -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "Dashboard"))
+    from export_snapshot import EXPORTED_TABLES
+
+    assert not {"risk_limits", "journal_entries"} & set(EXPORTED_TABLES)
+    assert not {"risk_amount", "position_size"} & set(EXPORTED_TABLES["decision_briefs"][1])
 
 
 def test_limit_cuts_after_redacting_so_no_partial_token_leaks() -> None:
