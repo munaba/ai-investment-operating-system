@@ -80,7 +80,7 @@ pip install -r Dashboard/requirements.txt
 streamlit run Dashboard/streamlit_app.py          # http://localhost:8501
 ```
 
-Pages: overview (v2/v3 picks first), v2/v3 picks, v1 scanner (comparison), stock detail, v1 track record, decision briefs, paper trading, system health.
+Pages: overview (v2/v3 picks first), v2/v3 picks, v1 scans (retired), stock detail, v1 track record, decision briefs, paper trading, system health.
 Telegram state, raw audit payloads, free-text operator feedback and the operator's own risk limits, journal and position sizes are never exported.
 
 ## Testing
@@ -106,7 +106,7 @@ The scheduler is **fail-closed** for uncovered years: `is_trading_day()` returns
 
 ## Evaluation
 
-Signal quality is judged by a pre-registered test ([Docs/SIGNAL_EVALUATION.md](Docs/SIGNAL_EVALUATION.md)): do BUY signals beat the equal-weight watchlist over the next five trading days? Rules were fixed on 2026-11-24, before the automated scans produced any outcome. **The v1 scanner failed this test** (snapshot of 2026-12-23: 71 completed BUY signals, 47.9% beat the watchlist, mean excess +0.14%), so its BUY labels are kept only as a comparison for v2/v3, whose own verdicts are still open. Run `python Evaluation/signal_evaluation.py`; results also appear on the dashboard's *Signal track record* page.
+Signal quality is judged by a pre-registered test ([Docs/SIGNAL_EVALUATION.md](Docs/SIGNAL_EVALUATION.md)): do BUY signals beat the equal-weight watchlist over the next five trading days? Rules were fixed on 2026-11-24, before the automated scans produced any outcome. **The v1 scanner failed this test** (snapshot of 2026-12-23: 71 completed BUY signals, 47.9% beat the watchlist, mean excess +0.14%), so its scheduled scans were retired in December 2026. The v2/v3 verdicts are still open. Run `python Evaluation/signal_evaluation.py`; results also appear on the dashboard's *Signal track record* page.
 
 The evaluation harness covers layers L1–L5; see `Evaluation/README.md`. Latest committed baseline (2026-10-31, `Evaluation/baseline.json`): L2 engine 4032/4032 passed (32 golden cases + 4000 property-based).
 
@@ -131,7 +131,6 @@ Scheduler details: [Docs/SCHEDULER.md](Docs/SCHEDULER.md).
 ## Engineering notes
 
 - 400+ pytest tests plus about 280 scenario scripts run as pytest items (`-m script`; CI runs them in parallel on Windows)
-- Session scans throttled to one per 30 minutes (`AIOS_SESSION_SCAN_MIN_INTERVAL_MINUTES`) so a 5-minute scheduler tick does not hammer the market-data provider
 - Credentials are redacted from stored error text (`Core/redaction.py`); the public dashboard export uses a column allowlist
 - Global test for migration-version uniqueness (caught a version collision)
 - Migration registry completeness test (caught `init` skipping 10 of 20 domains)
@@ -148,8 +147,8 @@ This is an AI-directed development workflow, not a claim that every line was wri
 
 - **Phases A–G**: complete (scanner, analysis, copilot, paper trading, notifications)
 - **Phase H**: sustained-use review (observation windows, evidence assembly)
-- **Phase I**: evidence profile analysis job added
-- **Signals**: v2 (rank by close / SMA200 - 1, top 5, 20-day hold) and v3 (top 10 of the same ranking) are live for IDX and US, pre-registered in `Docs/SIGNAL_EVALUATION.md`; v1 keeps running on IDX as comparison. First v2/v3 outcomes ~late Dec 2026; no edge is claimed until the pre-registered verdicts exist.
+- **Phase I**: decision copilot (read-only evidence and pattern reports)
+- **Signals**: v2 (rank by close / SMA200 - 1, top 5, 20-day hold) and v3 (top 10 of the same ranking) are live for IDX and US, pre-registered in `Docs/SIGNAL_EVALUATION.md`; v1 failed its test and is retired. First v2/v3 outcomes ~late Dec 2026; no edge is claimed until the pre-registered verdicts exist.
 - **Parked**: crypto, forex
 
 ## Author

@@ -19,7 +19,7 @@ def make_db(path: Path, scan_time: str, account_id: str = "acct-1") -> None:
     conn = sqlite3.connect(path)
     conn.executescript(
         """
-        CREATE TABLE ranking_snapshots (scan_time TEXT NOT NULL);
+        CREATE TABLE v2_rankings (created_at TEXT NOT NULL);
         CREATE TABLE accounts (
             account_id TEXT PRIMARY KEY,
             account_name TEXT NOT NULL,
@@ -53,7 +53,7 @@ def make_db(path: Path, scan_time: str, account_id: str = "acct-1") -> None:
         """
     )
     now = "2026-08-20T00:00:00+00:00"
-    conn.execute("INSERT INTO ranking_snapshots(scan_time) VALUES (?)", (scan_time,))
+    conn.execute("INSERT INTO v2_rankings(created_at) VALUES (?)", (scan_time,))
     conn.execute(
         "INSERT INTO accounts VALUES (?,?,?,?,?,?,?,?,?,?)",
         (account_id, "Test", "paper", "IDR", "IDX", 1000, 1000, 1000, now, now),

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -21,8 +20,6 @@ class _MustNotRun:
 
 @pytest.mark.parametrize("command, argv", [
     (main._run_scheduler_command, ["idx-tick", "--dry-run"]),
-    (main._run_scheduler_command, ["simulate-day", "--day", "2026-12-22"]),
-    (main._run_scheduler_command, ["simulate-day", "--interval-minutes", "0"]),
     (main._run_scheduler_command, ["status", "--dtae", "2026-12-22"]),
     (main._run_scan_command, ["--market", "idx", "--quick"]),
     (main._run_paper_buy_command, ["BBCA", "--allocation", "0.1", "--stoploss", "900"]),
@@ -48,19 +45,10 @@ def test_unknown_command_is_refused_instead_of_opening_the_chat(tmp_path) -> Non
     assert result.returncode == 2 and "Unknown command: 'bakcup'" in result.stdout
 
 
-def test_init_crypto_exists_and_simulate_day_leaves_the_database_alone(tmp_path) -> None:
+def test_init_crypto_exists(tmp_path) -> None:
     db = tmp_path / "live.db"
     assert _cli(db, "init").returncode == 0
     assert "INIT-CRYPTO SUCCESS" in _cli(db, "init-crypto").stdout
-
-    result = _cli(db, "scheduler", "simulate-day", "--date", "2026-12-22", "--interval-minutes", "240")
-    assert result.returncode == 0 and "pre_market_check: attempted=True" in result.stdout
-    conn = sqlite3.connect(db)
-    try:
-        assert conn.execute("SELECT COUNT(*) FROM scheduler_job_runs").fetchone() == (0,)
-        assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone() == (0,)
-    finally:
-        conn.close()
 
 
 class _FakeApp:

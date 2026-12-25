@@ -46,7 +46,7 @@ Write-Host "== Database installed ($expected)"
 
 $check = & $Python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('pragma integrity_check').fetchone()[0])" $db
 if ($check -ne 'ok') { throw "Integrity check failed: $check" }
-Write-Host '== Integrity ok; one scheduler tick (outside market hours it only checks data health)'
+Write-Host '== Integrity ok; one scheduler tick (it only checks the calendar)'
 Push-Location $RepoDir
 try { $env:PYTHONPATH = '.'; & $Python main.py scheduler idx-tick | Select-String 'IDX SCHEDULER TICK|  - ' } finally { Pop-Location }
 if ($LASTEXITCODE -ne 0) { throw 'The scheduler tick failed; no task was enabled. Run: python main.py doctor' }

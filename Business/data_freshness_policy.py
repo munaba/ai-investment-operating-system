@@ -101,8 +101,7 @@ class DataFreshnessPolicy:
     Attributes:
         freshness_window_seconds: Maximum age, in seconds, an
             observation may have and still count as ``FRESH``. Must be
-            a positive number -- callers construct this via
-            ``load_data_freshness_policy`` in normal operation.
+            a positive number.
     """
 
     freshness_window_seconds: float
@@ -169,32 +168,3 @@ class DataFreshnessPolicy:
             age_seconds=None,
             is_actionable=False,
         )
-
-
-#: Default freshness window (seconds) applied when the operator has
-#: not configured ``DATA_FRESHNESS_WINDOW_SECONDS``. 15 minutes is a
-#: conservative default for end-of-day-oriented IDX paper trading --
-#: comfortably longer than one scheduler tick interval, short enough
-#: that a genuinely stalled provider is still caught the same session.
-DEFAULT_FRESHNESS_WINDOW_SECONDS: float = 900.0
-
-
-def load_data_freshness_policy(env_get=None) -> DataFreshnessPolicy:
-    """Build a ``DataFreshnessPolicy`` from
-    ``DATA_FRESHNESS_WINDOW_SECONDS`` (defaults to
-    ``DEFAULT_FRESHNESS_WINDOW_SECONDS`` when unset).
-
-    Args:
-        env_get: Optional ``Callable[[str, float], float]`` (defaults
-            to ``Core.config.config.get_float``) -- same test-injection
-            convention as ``Business.idx_market_calendar.
-            load_idx_market_calendar``.
-    """
-    if env_get is None:
-        from Core.config import config as _config
-
-        env_get = _config.get_float
-    window = env_get("DATA_FRESHNESS_WINDOW_SECONDS", DEFAULT_FRESHNESS_WINDOW_SECONDS)
-    if window is None or window <= 0:
-        window = DEFAULT_FRESHNESS_WINDOW_SECONDS
-    return DataFreshnessPolicy(freshness_window_seconds=float(window))

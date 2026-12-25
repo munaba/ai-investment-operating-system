@@ -393,3 +393,21 @@ How to read it:
   the time. It means that the evidence is too weak to act on.
 
 Implementation: the `strength` block of `Evaluation/v2_evaluation.py`.
+
+## 2026-12-25 addendum: v1 is retired
+
+The scheduled v1 scans, their Telegram messages and the closing recap stop
+with the version that contains this section. The last scan day is the newest
+`scan_time` in `ranking_snapshots`.
+
+- **Why now:** the v1 test has its verdict (FAIL, above), and nothing waits
+  for more v1 signals.
+- **Deviation from the v2 registration:** it says that v1 "keeps running
+  unchanged on IDX as the comparison". That comparison ends here. No v2 or v3
+  number uses v1: their benchmark is the equal-weight mean of the ranked
+  stocks. Their rules, picks, dates and verdicts are unchanged.
+- **What stays:** all stored scans, `Evaluation/signal_evaluation.py` and the
+  dashboard's v1 pages. Signals whose five days have not ended yet still
+  complete there. They change the running numbers, not the recorded verdict.
+- `python main.py scan` still runs a v1 scan by hand. Such a scan is not part
+  of the test.

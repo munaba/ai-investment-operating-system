@@ -58,7 +58,7 @@ def _check_data_freshness(db_config: DatabaseConfig) -> Section:
             name="Data Freshness",
             checks=[
                 CheckResult(
-                    "Latest ranking snapshot",
+                    "Latest v2 ranking",
                     OPTIONAL_MISSING,
                     "database file does not exist; freshness cannot be measured",
                 )
@@ -75,12 +75,12 @@ def _check_data_freshness(db_config: DatabaseConfig) -> Section:
         # database file locked after `doctor` returns.
         with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
             row = conn.execute(
-                "SELECT MAX(scan_time) FROM ranking_snapshots"
+                "SELECT MAX(created_at) FROM v2_rankings"
             ).fetchone()
     except sqlite3.Error as exc:
         return Section(
             name="Data Freshness",
-            checks=[CheckResult("Latest ranking snapshot", BLOCKED, f"read failed: {exc}")],
+            checks=[CheckResult("Latest v2 ranking", BLOCKED, f"read failed: {exc}")],
         )
 
     latest = row[0] if row else None
@@ -89,9 +89,9 @@ def _check_data_freshness(db_config: DatabaseConfig) -> Section:
             name="Data Freshness",
             checks=[
                 CheckResult(
-                    "Latest ranking snapshot",
+                    "Latest v2 ranking",
                     BLOCKED,
-                    "no ranking snapshot exists; data freshness cannot be established",
+                    "no v2 ranking is stored; run: python main.py v2 rank --market idx",
                 )
             ],
         )
@@ -102,9 +102,9 @@ def _check_data_freshness(db_config: DatabaseConfig) -> Section:
             name="Data Freshness",
             checks=[
                 CheckResult(
-                    "Latest ranking snapshot",
+                    "Latest v2 ranking",
                     BLOCKED,
-                    f"latest scan_time is not valid ISO-8601: {latest!r}",
+                    f"latest created_at is not valid ISO-8601: {latest!r}",
                 )
             ],
         )
@@ -116,7 +116,7 @@ def _check_data_freshness(db_config: DatabaseConfig) -> Section:
         name="Data Freshness",
         checks=[
             CheckResult(
-                "Latest ranking snapshot",
+                "Latest v2 ranking",
                 BLOCKED if stale else READY,
                 f"latest={latest}; age={age_hours:.2f}h; threshold={threshold:.2f}h",
             )

@@ -65,7 +65,7 @@ The start check only looks at whether a required variable exists. An empty
 | `TELEGRAM_BOT_TOKEN` | none | Token of your bot. Needed to send messages and to read bot commands. Without it, sending fails with a clear error. |
 | `TELEGRAM_CHAT_ID` | none | The chat that receives messages. It is also the only chat that may send commands, unless `TELEGRAM_ALLOWED_CHAT_IDS` is set. |
 | `TELEGRAM_ALLOWED_CHAT_IDS` | empty | List of chats that may send commands, for example `111111111,222222222`. It **replaces** `TELEGRAM_CHAT_ID` for commands, so include your own chat. If both are empty, every command is refused. |
-| `NOTIFICATION_MIN_INTERVAL_SECONDS` | `1800` | Shortest time between two scheduler alerts of the same type (session scan, data freshness, calendar). `0` turns the limit off. A negative number means the default. An alert with nothing new is never repeated. |
+| `NOTIFICATION_MIN_INTERVAL_SECONDS` | `1800` | Shortest time between two alerts of the same type with different content. Only the calendar alert uses it. `0` turns the limit off. A negative number means the default. An alert with nothing new is never repeated. |
 
 `ops/windows/notify.py`, which sends the result of the Windows scheduled jobs,
 reads the two Telegram keys straight from `C:\AIOS\.env`. Real environment
@@ -176,9 +176,7 @@ and risk limits above do apply.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `AIOS_SESSION_SCAN_MIN_INTERVAL_MINUTES` | `30` | Shortest time between two successful market scans during the IDX session. `0` scans on every scheduler tick. |
-| `DATA_FRESHNESS_WINDOW_SECONDS` | `900` | How old scan data may be before the scheduler reports it as stale. It is raised to the scan interval plus 900 seconds when it is shorter, so with the default interval the real value is 2700. Zero or a negative number means the default. |
-| `AIOS_DATA_STALE_AFTER_HOURS` | `24` | `python main.py doctor` reports `BLOCKED` when the newest ranking is older than this. An invalid or empty value means 24. A negative number means 0. |
+| `AIOS_DATA_STALE_AFTER_HOURS` | `24` | `python main.py doctor` reports `BLOCKED` when the newest v2 ranking is older than this. An invalid or empty value means 24. A negative number means 0. |
 
 ## IDX holidays
 
