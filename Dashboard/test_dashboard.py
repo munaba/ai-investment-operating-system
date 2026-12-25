@@ -77,8 +77,8 @@ def test_page_survives_null_columns(page: str, monkeypatch, tmp_path: Path) -> N
                  "next_retry_at": None, "detail": "{\"session\": \"pre_market\"}"},
             ],
             "decision_briefs": [], "watchlist": [], "accounts": [], "positions": [], "orders": [],
-            "trades": [], "portfolio_snapshots": [], "daily_performance": [], "journal_entries": [],
-            "risk_limits": [], "operator_observation_windows": [], "final_review_records": [],
+            "trades": [], "portfolio_snapshots": [], "daily_performance": [],
+            "operator_observation_windows": [], "final_review_records": [],
             "v2_rankings": [],
         },
     }

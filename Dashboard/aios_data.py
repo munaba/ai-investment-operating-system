@@ -37,7 +37,6 @@ _TIME_COLUMNS = {
     "trades": ["executed_at"],
     "portfolio_snapshots": ["timestamp"],
     "daily_performance": ["start_timestamp", "end_timestamp", "timestamp"],
-    "journal_entries": ["decided_at", "closed_at", "created_at"],
     "operator_observation_windows": ["created_at", "closed_at"],
     "final_review_records": ["reviewed_at", "decided_at"],
 }

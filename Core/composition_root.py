@@ -1410,56 +1410,6 @@ def _build_provider(provider_name: str, provider_kind: str) -> BaseProvider:
     return provider_manager.get(provider_name)
 
 
-def _register_all_provider_kinds() -> None:
-    """Register every known provider kind under its own canonical name
-    (Stage L6 addition, additive-only, "Multi-provider Registry").
-
-    Prior to this stage, ``build_application`` only ever constructed and
-    registered the one ``provider_kind`` resolved from ``ACTIVE_PROVIDER``
-    (or an explicit override) -- ``ProviderManager`` therefore only ever
-    had one entry, and ``ProviderSelector``/``Planner.select_by_requirement()``
-    (Stages L3/L4) never had more than one real candidate to choose from.
-
-    This closes that gap by registering *every* class in
-    :data:`_PROVIDER_CLASSES` under its own key (``"gemini"``,
-    ``"ollama"``, ...) -- independent of, and in addition to, whatever
-    ``_build_provider`` already registered above under the caller's
-    resolved/custom ``provider_name``. ``ACTIVE_PROVIDER`` no longer
-    determines *which providers get registered* -- it now determines
-    only the *default* provider (``ApplicationGraph.provider_name`` and
-    ``Planner``'s ``default_provider_name``, see :func:`build_application`).
-    This is a deliberate, explicit re-scoping of ``ACTIVE_PROVIDER``'s
-    meaning, not a silent one.
-
-    Uses only ``ProviderManager``'s existing, unchanged public API
-    (``exists()``/``register()``, no ``overwrite=True``) -- the same
-    idempotency guard ``_build_provider`` already uses, so calling this
-    (and therefore ``build_application``) more than once in the same
-    process registers nothing twice and raises nothing.
-
-    No provider-name or ``isinstance`` branching is introduced: this
-    loop dispatches purely through the existing ``_PROVIDER_CLASSES``
-    dict, exactly the same polymorphic construction pattern
-    ``_build_provider`` already used (Stage L1, unchanged).
-
-    Note (process-lifetime singleton): ``provider_manager`` is a
-    process-wide singleton (unchanged design, see
-    ``Providers.provider_manager.ProviderManager``). Once any process
-    calls ``build_application()`` a first time, ``"gemini"`` and
-    ``"ollama"`` remain registered in that process for its remaining
-    lifetime -- this function's ``exists()`` guard makes subsequent
-    calls no-ops for those two keys, it does not and cannot "unregister"
-    them. Callers/tests that compare registry contents before/after a
-    ``build_application()`` call must account for this (e.g. by
-    asserting presence/idempotency rather than a before/after set
-    difference) -- see Stage L6's proof suite and the revised Stage L5
-    scenario for the corrected pattern.
-    """
-    for kind, provider_class in _PROVIDER_CLASSES.items():
-        if not provider_manager.exists(kind):
-            provider_manager.register(kind, provider_class())
-
-
 def _build_database_manager() -> DatabaseManager:
     """Construct (never connect) the ``DatabaseManager`` for this graph.
 
@@ -3863,24 +3813,9 @@ def build_application(
     construct ``Planner``; nothing outside ``Planner`` can reach it via
     the returned graph.
 
-    Stage L6 addition (additive only, "Multi-provider Registry" -- the
-    stage L5 deferred): every provider kind in :data:`_PROVIDER_CLASSES`
-    is now registered via :func:`_register_all_provider_kinds`, not just
-    ``resolved_provider_kind``. ``ProviderSelector`` (constructed above)
-    therefore now sees every registered provider's real ``capabilities``
-    as candidates -- not just one. ``ACTIVE_PROVIDER`` is re-scoped by
-    this stage to mean *default provider only*: it still determines
-    ``resolved_provider_name``/``resolved_provider_kind`` above, and
-    therefore ``ApplicationGraph.provider_name``/``.provider_kind`` and
-    ``Planner``'s ``default_provider_name`` (see below) -- but it no
-    longer determines which providers get registered; that is now
-    unconditional. ``ApplicationGraph`` still gains no new field: the
-    full registered set is already available via
-    ``graph.provider_manager.list()``, so it is not duplicated onto the
-    graph itself. ``startup_validation.py`` is deliberately unchanged by
-    this stage -- it still validates only the active provider's env
-    vars, since every provider's ``connect()`` remains lazy and a
-    provider that is registered but never selected is never used.
+    Only the ``ACTIVE_PROVIDER`` is registered. Every kind used to be, and
+    a message containing "analisa" or "saham" was then sent to Gemini even
+    when the user had chosen the local Ollama.
 
     Sprint 4 STEP 1 addition (additive only, "Paper Trading Engine --
     Account wiring", approved via Sprint 4 Pre-Implementation Review):
@@ -4116,12 +4051,6 @@ def build_application(
     resolved_provider_name = provider_name if provider_name is not None else resolved_provider_kind
 
     _build_provider(resolved_provider_name, resolved_provider_kind)
-
-    # Stage L6: registry now holds every known provider kind, not just
-    # the one ACTIVE_PROVIDER resolves to. See _register_all_provider_kinds()
-    # for why this is additive/idempotent and does not change what
-    # resolved_provider_name/resolved_provider_kind mean above.
-    _register_all_provider_kinds()
 
     provider_selector = ProviderSelector(provider_manager)
     planner = Planner(
@@ -4538,7 +4467,9 @@ def build_application(
         portfolio_engine=portfolio_engine,
         portfolio_risk=portfolio_risk,
         learning_loop=learning_loop,
-        vision_pipeline=vision_market_state_pipeline,
+        # The chart reader always uses Gemini, a cloud service: only run it for
+        # someone who chose Gemini, never next to a local provider.
+        vision_pipeline=vision_market_state_pipeline if resolved_provider_kind == "gemini" else None,
         trading_decision_agent=trading_decision_agent,
     )
     # Stage L13: built after _build_analysis_pipeline() and the Task 3

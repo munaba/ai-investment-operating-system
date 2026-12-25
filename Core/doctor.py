@@ -610,7 +610,8 @@ def _check_telegram_inbound_control_plane(db_config: DatabaseConfig) -> Section:
                 CheckResult(
                     label="Allowlist",
                     status=READY,
-                    detail=f"{len(allowed)} chat id(s) authorized: {', '.join(allowed)}",
+                    # Only the last digits: this output gets pasted into issues.
+                    detail=f"{len(allowed)} chat id(s) authorized: {', '.join('...' + c[-3:] for c in allowed)}",
                 )
             )
         else:
