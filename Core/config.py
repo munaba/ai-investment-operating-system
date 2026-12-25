@@ -1,5 +1,6 @@
 from __future__ import annotations
  
+import math
 import os
 from pathlib import Path
 from threading import Lock
@@ -165,13 +166,16 @@ class Config:
             The parsed float value, or ``default`` if not set.
  
         Raises:
-            ConfigurationError: If the value is set but is not a valid float.
+            ConfigurationError: If the value is set but is not a finite number.
         """
         value = os.getenv(key)
         if value is None:
             return default
         try:
-            return float(value.strip())
+            number = float(value.strip())
+            if not math.isfinite(number):  # "nan" compares false with everything: a limit of nan is no limit
+                raise ValueError(value)
+            return number
         except ValueError as exc:
             raise ConfigurationError(
                 f"Environment variable '{key}' is not a valid float: {value!r}"

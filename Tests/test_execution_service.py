@@ -4,9 +4,8 @@
 Covers Sprint 4 STEP 6 (paper execution / business layer):
 
 * PENDING -> FILLED happy path;
-* exactly one Trade is created, with the fee/tax placeholder read from
-  the canonical ExecutionPolicy (Activation 3.3 STEP 2; default
-  policy still reproduces fee=0.0/tax=0.0), quantity copied from the
+* exactly one Trade is created, with fee/tax charged at the canonical
+  ExecutionPolicy rates, quantity copied from the
   Order and fill_price copied
   from Order.requested_price (LOCKED DECISION, Sprint 4 STOP
   resolution -- NOT Order.filled_price, which OrderLifecycleService
@@ -136,8 +135,8 @@ def scenario_pending_to_filled_happy_path():
             "(regression guard: filled_price stays 0.0 in this fixture, "
             "same as the real OrderLifecycleService.create_order() path)",
         )
-        check(trade.fee == 0.0, "Trade.fee is the LOCKED 0.0 placeholder")
-        check(trade.tax == 0.0, "Trade.tax is the LOCKED 0.0 placeholder")
+        check(trade.fee == 1_425.0, "Trade.fee is 0.15% of the 950,000 order value")
+        check(trade.tax == 0.0, "Trade.tax is 0.0 on a BUY")
         check(
             trade.executed_at == "2026-08-01T10:00:00+00:00",
             "Trade.executed_at is exactly the caller-supplied value (no generated timestamp)",

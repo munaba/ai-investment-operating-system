@@ -111,34 +111,17 @@ def scenario_position_manager_shares_repository(graph: ApplicationGraph) -> None
 def scenario_position_manager_depends_on_position_repository_only(
     graph: ApplicationGraph,
 ) -> None:
-    """PositionManager holds exactly one collaborator attribute wired
-    to something by the composition root: _position_repository -- no
-    order/trade repository reference anywhere on the instance.
-
-    Activation 11.12 added a SECOND, OPTIONAL collaborator attribute
-    (_account_repository) to the PositionManager class itself, but
-    Core.composition_root._build_position_manager() (Core/*, out of
-    scope for Activation 11.12 -- see its HARD SCOPE LIMIT) still
-    calls ``PositionManager(position_repository)`` with a single
-    positional argument, exactly as before. So graph.position_manager
-    ends up with two attributes, and the second
-    (_account_repository) is None -- the composition root has not
-    (yet) been taught to wire a real AccountRepository into
-    PositionManager. That wiring is explicitly out of scope for this
-    Activation and is deferred to whichever future STEP actually
-    creates a Forex account/CLI/PaperTradingEngine integration.
-    """
-    attrs = sorted(vars(graph.position_manager).keys())
+    """PositionManager holds its position repository and the graph's account
+    repository, and nothing else. Without the latter it cannot tell a Forex
+    account apart, and opening a SHORT failed with "no OPEN position"."""
     check(
-        attrs == ["_account_repository", "_position_repository"],
+        sorted(vars(graph.position_manager)) == ["_account_repository", "_position_repository"],
         "graph.position_manager holds exactly two collaborator attributes "
         "(_account_repository, _position_repository)",
     )
     check(
-        graph.position_manager._account_repository is None,
-        "graph.position_manager._account_repository is None -- the composition root "
-        "does not wire an AccountRepository into PositionManager as of Activation 11.12 "
-        "(Core/composition_root.py is out of this Activation's scope)",
+        graph.position_manager._account_repository is graph.account_repository,
+        "graph.position_manager uses the same AccountRepository instance as the graph",
     )
 
 

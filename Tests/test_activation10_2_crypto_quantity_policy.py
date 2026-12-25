@@ -399,7 +399,9 @@ def scenario_engine_accepts_exact_minimum_notional_buy():
         # zero-fee assumption. gross_value + fee (+ 0.0 tax for
         # crypto) is exactly Business.account_balance_service.
         # compute_buy_required_cash()'s own formula.
-        buy_fee, buy_tax = resolve_fee_tax("crypto", "BUY", load_execution_policy(), symbol=CRYPTO_SYMBOL)
+        buy_fee, buy_tax = resolve_fee_tax(
+            "crypto", "BUY", load_execution_policy(), 0.1 * CRYPTO_PRICE, symbol=CRYPTO_SYMBOL
+        )
         check(
             account_after.cash == account_before.cash - (0.1 * CRYPTO_PRICE) - buy_fee - buy_tax,
             "G: Cash decreased by exactly the order's gross value plus crypto taker fee/tax "

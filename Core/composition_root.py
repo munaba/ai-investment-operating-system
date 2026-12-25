@@ -14,6 +14,7 @@ from Core.approval_config import build_approval_port
 from Core.config import Config, config
 from Core.exceptions import ConfigurationError
 from Core.logger import get_logger
+from Core.market_config import CRYPTO_SYMBOLS
 from Core.tool_context_builder import ToolContextBuilder
 from Core.bootstrap import DEFAULT_PAPER_ACCOUNT_ID
 from Database.account_constants import DEFAULT_RISK_MAX_ORDER_VALUE
@@ -104,7 +105,9 @@ from Business.performance_summary_production_service import PerformanceSummaryPr
 from Business.portfolio_snapshot_service import PortfolioSnapshotService
 from Business.reconciliation_engine import ReconciliationEngine
 from Business.execution_rate_engine import ExecutionRateEngine
+from Business.factor_model import IDX, US
 from Business.failure_rate_engine import FailureRateEngine
+from Business.forex_pip_policy import SUPPORTED_PIP_VALUE_PAIRS
 from Business.position_performance_engine import PositionPerformanceEngine
 from Business.profit_factor_engine import ProfitFactorEngine
 from Business.trade_statistics_engine import TradeStatisticsEngine
@@ -2544,9 +2547,11 @@ def _build_account_balance_service(
 
 def _build_position_manager(
     position_repository: PositionRepository,
+    account_repository: AccountRepository,
 ) -> PositionManager:
     """Construct the Sprint 4 STEP 8 ``PositionManager`` over this
-    graph's ``position_repository``.
+    graph's ``position_repository``. ``account_repository`` tells it which
+    accounts may open a SHORT (Forex only).
 
     Purely wiring, same construct-only boundary every ``_build_*``
     function in this module already draws:
@@ -2566,7 +2571,7 @@ def _build_position_manager(
     instance's first production consumer -- see
     :func:`_build_paper_trading_engine`.
     """
-    return PositionManager(position_repository)
+    return PositionManager(position_repository, account_repository)
 
 
 def _build_order_idempotency_repository(
@@ -2654,10 +2659,18 @@ def _halted_markets() -> frozenset[str]:
     Env var: ``MARKET_KILL_SWITCH_MARKETS`` (comma-separated market
     identifiers, e.g. ``"idx,us"``; default empty string -- no market
     halted). Each entry is stripped and lower-cased; empty entries
-    (e.g. from a trailing comma) are dropped.
+    (e.g. from a trailing comma) are dropped. An unknown name raises: a
+    misspelled market would otherwise keep trading while the operator
+    believes it is halted.
     """
     raw = config.get_str("MARKET_KILL_SWITCH_MARKETS", "") or ""
-    return frozenset(market.strip().lower() for market in raw.split(",") if market.strip())
+    markets = frozenset(market.strip().lower() for market in raw.split(",") if market.strip())
+    unknown = markets - {"idx", "us", "crypto", "forex"}
+    if unknown:
+        raise ConfigurationError(
+            f"MARKET_KILL_SWITCH_MARKETS: unknown market {', '.join(sorted(unknown))} (use idx, us, crypto, forex)"
+        )
+    return markets
 
 
 def _halted_symbols() -> frozenset[str]:
@@ -2670,10 +2683,18 @@ def _halted_symbols() -> frozenset[str]:
     e.g. ``"BBCA,TLKM"``; default empty string -- no symbol halted).
     Each entry is stripped and upper-cased (mirrors
     ``PaperTradingEngine``'s own case-insensitive comparison for this
-    gate); empty entries are dropped.
+    gate) and loses a ``.JK`` suffix; empty entries are dropped. A symbol
+    AIOS does not know is still halted but logged, since it may be a typo.
     """
     raw = config.get_str("SYMBOL_KILL_SWITCH_SYMBOLS", "") or ""
-    return frozenset(symbol.strip().upper() for symbol in raw.split(",") if symbol.strip())
+    symbols = frozenset(symbol.strip().upper().removesuffix(".JK") for symbol in raw.split(",") if symbol.strip())
+    unknown = symbols - set(IDX.universe) - set(US.universe) - CRYPTO_SYMBOLS - set(SUPPORTED_PIP_VALUE_PAIRS)
+    if unknown:
+        logger.warning(
+            "SYMBOL_KILL_SWITCH_SYMBOLS: %s is not in any AIOS stock list. Check the spelling: "
+            "only orders with exactly this name are blocked.", ", ".join(sorted(unknown)),
+        )
+    return symbols
 
 
 def _max_daily_loss() -> float | None:
@@ -4303,7 +4324,7 @@ def build_application(
     # ApplicationGraph.position_manager. Activation 3.5 STEP 2 threads
     # this same instance into paper_trading_engine below -- its first
     # production consumer.
-    position_manager = _build_position_manager(position_repository)
+    position_manager = _build_position_manager(position_repository, account_repository)
     # Activation 3.2: order_idempotency_repository must be built over
     # this same database_manager instance, mirroring account_repository/
     # position_repository/order_repository/trade_repository above --

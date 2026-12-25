@@ -10,59 +10,12 @@ this Activation's scope:
     * optional slippage (enabled flag + rate)
     * buying power policy
 
-Before this Activation these values were either a dedicated constant
-(``Database.account_constants.IDX_LOT_SIZE_SHARES``, read by
-``Business.paper_trading_engine.PaperTradingEngine``) or a bare
-literal written directly at a call site (``fee=0.0``/``tax=0.0`` in
-``Business.execution_service.ExecutionService.execute_order`` -- see
-that module's docstring, "LOCKED DECISION, STEP 6 review", for why the
-literal was put there in the first place). Activation 3.3 STEP 2
-collects all of them into one canonical ``ExecutionPolicy`` value
-object so a future Activation that implements the real fee/tax/
-slippage *formula* has exactly one place to change a parameter --
-never a bare number scattered across the business layer.
-
-Explicitly LOCKED for this STEP (per the brief -- "implementasi
-atomik", not a fee/tax/slippage engine):
-
-* this module does not compute anything -- no ``amount * rate``, no
-  rounding, no cash/position mutation. It only defines *what* the
-  parameters are and *where* they are read from;
-* ``ExecutionService``/``PaperTradingEngine`` do not gain any new
-  arithmetic in this STEP -- they gain a policy reference and stop
-  writing/reading their number as a private literal;
-* the "buying power policy" field is defined here (canonical, per the
-  Activation's declared scope) but is NOT yet consulted by
-  ``PaperTradingEngine``'s "available cash" pre-trade gate -- that
-  gate's formula (``account.cash < quantity * requested_price``) is
-  Activation 3.1/3.2 territory and this STEP does not touch it. The
-  field exists so a *future* Activation that makes buying-power
-  behaviour configurable (e.g. "does the cash check reserve fees
-  up-front?") has a canonical place to add that switch, without this
-  STEP inventing a formula it was told not to implement yet.
-
-Backward compatibility (LOCKED, per the brief's Ketentuan 6): every
-default below reproduces the exact runtime behaviour that existed
-immediately before this Activation --
-
-    * ``lot_size`` defaults to ``Database.account_constants.
-      IDX_LOT_SIZE_SHARES`` (still ``100``, still defined in exactly
-      one place -- this module does not redeclare the literal ``100``,
-      it imports the existing constant so the number itself continues
-      to live in exactly one place, now with exactly one *consumer
-      path* on top of it);
-    * ``buy_fee_rate``/``sell_fee_rate``/``sell_tax_rate`` default to
-      ``0.0``, reproducing ``ExecutionService``'s old hardcoded
-      ``fee=0.0``/``tax=0.0`` for every trade regardless of side;
-    * ``slippage_enabled`` defaults to ``False`` and ``slippage_rate``
-      defaults to ``0.0`` -- Sprint 4's documented "no slippage" model
-      (see ``ExecutionService`` module docstring) is unchanged;
-    * ``buying_power_policy`` defaults to ``"cash_only"``, naming the
-      cash-only comparison ``PaperTradingEngine`` gate 8 already
-      performs today -- no new policy value is applied yet.
-
-A deployment that sets none of the ``EXECUTION_*`` env vars below
-therefore behaves byte-for-byte identically to before this Activation.
+The rates are fractions of the order value; ``resolve_fee_tax`` multiplies
+them. This module only defines and loads them.
+The IDX defaults add up to the 0.4% round trip that ``Business.factor_model``
+charges the v2/v3 picks, so paper results and the evaluation use the same
+costs. ``slippage_*`` and ``buying_power_policy`` are not read by any
+computation yet.
 
 Values are read from environment variables via the existing
 ``Core.config.config`` singleton -- the same pattern
@@ -81,13 +34,10 @@ from dataclasses import dataclass
 from Core.config import config
 from Database.account_constants import IDX_LOT_SIZE_SHARES
 
-#: Activation 3.3 defaults. Kept here, once, as the documented
-#: baseline -- every consumer that used to hardcode one of these
-#: values now reads it from an ``ExecutionPolicy`` instance instead.
 _DEFAULT_LOT_SIZE: int = IDX_LOT_SIZE_SHARES
-_DEFAULT_BUY_FEE_RATE: float = 0.0
-_DEFAULT_SELL_FEE_RATE: float = 0.0
-_DEFAULT_SELL_TAX_RATE: float = 0.0
+_DEFAULT_BUY_FEE_RATE: float = 0.0015  # typical IDX broker commission
+_DEFAULT_SELL_FEE_RATE: float = 0.0015
+_DEFAULT_SELL_TAX_RATE: float = 0.001  # final income tax on IDX sales
 _DEFAULT_SLIPPAGE_ENABLED: bool = False
 _DEFAULT_SLIPPAGE_RATE: float = 0.0
 
@@ -120,17 +70,10 @@ class ExecutionPolicy:
             by ``PaperTradingEngine``'s "IDX lot size valid" pre-trade
             gate. Default reproduces
             ``Database.account_constants.IDX_LOT_SIZE_SHARES``.
-        buy_fee_rate: Placeholder fee parameter for BUY trades.
-            Default ``0.0`` reproduces ``ExecutionService``'s old
-            hardcoded ``fee=0.0``. No formula is applied to this rate
-            yet -- see module docstring.
-        sell_fee_rate: Placeholder fee parameter for SELL trades.
-            Same default/behaviour note as ``buy_fee_rate``.
-        sell_tax_rate: Placeholder tax parameter for SELL trades.
-            Default ``0.0`` reproduces ``ExecutionService``'s old
-            hardcoded ``tax=0.0``. IDX does not tax BUY trades, hence
-            no ``buy_tax_rate`` field -- mirrors the domain, not an
-            oversight.
+        buy_fee_rate: Broker fee on BUY, as a fraction of order value.
+        sell_fee_rate: Broker fee on SELL, as a fraction of order value.
+        sell_tax_rate: Tax on SELL, as a fraction of order value. IDX
+            does not tax BUY trades, hence no ``buy_tax_rate`` field.
         slippage_enabled: Whether an execution-price slippage model is
             active. Default ``False`` reproduces Sprint 4's documented
             "no slippage" model. Not consulted by any computation yet.
@@ -161,14 +104,12 @@ def load_execution_policy() -> ExecutionPolicy:
     operator/deployment reads/sets execution parameters from -- "satu
     source of truth" (Activation 3.3 Ketentuan 1).
 
-    Env vars read (all optional; each falls back independently to
-    Activation 3.3's documented default, which reproduces pre-3.3
-    runtime behaviour exactly if left unset):
+    Env vars read (all optional; each falls back independently):
 
         EXECUTION_LOT_SIZE             (int,   default 100)
-        EXECUTION_BUY_FEE_RATE         (float, default 0.0)
-        EXECUTION_SELL_FEE_RATE        (float, default 0.0)
-        EXECUTION_SELL_TAX_RATE        (float, default 0.0)
+        EXECUTION_BUY_FEE_RATE         (float, default 0.0015)
+        EXECUTION_SELL_FEE_RATE        (float, default 0.0015)
+        EXECUTION_SELL_TAX_RATE        (float, default 0.001)
         EXECUTION_SLIPPAGE_ENABLED     (bool,  default False)
         EXECUTION_SLIPPAGE_RATE        (float, default 0.0)
         EXECUTION_BUYING_POWER_POLICY  (str,   default "cash_only")

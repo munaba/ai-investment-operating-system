@@ -584,10 +584,12 @@ def resolve_fee_tax(
     market: str,
     action: str,
     execution_policy: ExecutionPolicy,
+    order_value: float,
     symbol: str | None = None,
     execution_liquidity: str = TAKER,
 ) -> tuple[float, float]:
-    """Resolve the effective ``(fee, tax)`` rate pair for one order/trade.
+    """Return the ``(fee, tax)`` amounts for one order/trade, in account
+    currency: the market's rates multiplied by ``order_value``.
 
     Single source of truth for fee/tax selection, called by both
     ``Business.paper_trading_engine.PaperTradingEngine`` (pre-trade
@@ -618,6 +620,7 @@ def resolve_fee_tax(
             mutates or re-derives it. No longer consulted for
             ``market == "crypto"`` as of Activation 10.4 -- see below
             (Requirement 3 / IDX-US-crypto isolation).
+        order_value: ``quantity * price`` of the order.
         symbol: The traded symbol, only used (and only required) when
             ``market == "crypto"``, to select the per-symbol
             ``Business.crypto_fee_policy.CryptoFeePolicy`` via
@@ -638,7 +641,9 @@ def resolve_fee_tax(
             other market.
 
     Returns:
-        ``(fee, tax)`` as a 2-tuple of ``float``.
+        ``(fee, tax)`` as a 2-tuple of ``float``. Forex returns zeros: no
+        forex cost model exists, and the IDX rates must not apply to it.
+        The rates used for the other markets:
 
         For ``market == "us"``: fee is ``USFeePolicy.commission_rate``
         (applies to both BUY and SELL, per that field's own
@@ -671,7 +676,7 @@ def resolve_fee_tax(
         ``sell_tax_rate`` -- exactly the leak Activation 10.4
         Requirement 3 closes).
 
-        For any other ``market`` (``"idx"`` or anything else): fee/tax
+        For any other ``market`` (``"idx"``): fee/tax rates
         come from ``execution_policy`` exactly as ``PaperTradingEngine``
         gate 8 and ``ExecutionService.execute_order()`` already
         computed them before Activation 9.3 STEP 1 --
@@ -681,16 +686,15 @@ def resolve_fee_tax(
     """
     if market == "us":
         us_fee_policy = load_us_fee_policy()
-        fee = us_fee_policy.commission_rate
-        tax = 0.0 if action == _BUY else us_fee_policy.regulatory_fee_rate
-        return fee, tax
-
-    if market == "crypto":
+        fee_rate = us_fee_policy.commission_rate
+        tax_rate = 0.0 if action == _BUY else us_fee_policy.regulatory_fee_rate
+    elif market == "crypto":
         crypto_fee_policy = load_crypto_fee_policy(symbol if symbol is not None else "")
-        fee = crypto_fee_policy.fee_rate_for(execution_liquidity)
-        tax = 0.0
-        return fee, tax
-
-    fee = execution_policy.buy_fee_rate if action == _BUY else execution_policy.sell_fee_rate
-    tax = 0.0 if action == _BUY else execution_policy.sell_tax_rate
-    return fee, tax
+        fee_rate = crypto_fee_policy.fee_rate_for(execution_liquidity)
+        tax_rate = 0.0
+    elif market == "forex":
+        fee_rate = tax_rate = 0.0
+    else:
+        fee_rate = execution_policy.buy_fee_rate if action == _BUY else execution_policy.sell_fee_rate
+        tax_rate = 0.0 if action == _BUY else execution_policy.sell_tax_rate
+    return order_value * fee_rate, order_value * tax_rate

@@ -55,8 +55,8 @@ def main() -> int:
     tmp_dir = tempfile.mkdtemp(prefix="aios_activation5_5_")
     db_path = Path(tmp_dir) / "acceptance.db"
     os.environ["DB_PATH"] = str(db_path)
-    for var in ("EXECUTION_BUY_FEE_RATE", "EXECUTION_SELL_FEE_RATE", "EXECUTION_SELL_TAX_RATE"):
-        os.environ.pop(var, None)
+    for rate in ("EXECUTION_BUY_FEE_RATE", "EXECUTION_SELL_FEE_RATE", "EXECUTION_SELL_TAX_RATE"):
+        os.environ[rate] = "0"  # this script checks the profit formula on round numbers
 
     from Core.composition_root import build_application
     from Core.init_command import run_init

@@ -23,6 +23,15 @@ class OrderIdempotencyRepository(BasePersistenceRepository):
     has been recorded, it is never changed or removed.
     """
 
+    def transaction(self):
+        """Group several repository calls into one all-or-nothing write
+        (``PaperTradingEngine`` wraps a whole fill in it).
+
+        Exclusive: it takes the write lock at once and waits for a running
+        tick. A plain transaction that reads first cannot wait for the lock
+        and fails with "database is locked"."""
+        return self._session(exclusive=True)
+
     def get_by_key(self, idempotency_key: str) -> Optional[OrderIdempotencyKey]:
         """Return the row for ``idempotency_key``, or ``None`` if absent.
 

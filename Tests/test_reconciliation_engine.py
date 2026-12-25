@@ -87,14 +87,12 @@ _FAILURES = []
 
 #: Nonzero fee/tax so BUY/SELL cash and realized_pnl checks actually
 #: exercise the fee/tax terms of the formulas, not just the
-#: gross_value term (Activation 3.9 STEP 1 audit noted the default
-#: policy's rates are all 0.0, which would make a fee/tax bug
-#: invisible to these checks).
+#: gross_value term.
 _POLICY = ExecutionPolicy(
     lot_size=100,
-    buy_fee_rate=1_500.0,
-    sell_fee_rate=1_500.0,
-    sell_tax_rate=2_000.0,
+    buy_fee_rate=0.0015,
+    sell_fee_rate=0.0015,
+    sell_tax_rate=0.001,
     slippage_enabled=False,
     slippage_rate=0.0,
     buying_power_policy="cash_only",
@@ -195,7 +193,7 @@ def scenario_buy_acceptance():
         check(order.filled_quantity == trade.quantity, "BUY: Order.filled_quantity == Trade.quantity")
         check(order.filled_at == trade.executed_at, "BUY: Order.filled_at == Trade.executed_at")
         check(len(repos["trade"].list_by_order(order.order_id)) == 1, "BUY: exactly one Trade recorded")
-        check(trade.fee == _POLICY.buy_fee_rate, "BUY: fee recorded from ExecutionPolicy.buy_fee_rate")
+        check(trade.fee == 1_425.0, "BUY: fee is 0.15% of the 950,000 order value")
         check(trade.tax == 0.0, "BUY: tax recorded as 0.0 (IDX does not tax BUY)")
 
         gross_value = trade.quantity * trade.fill_price
