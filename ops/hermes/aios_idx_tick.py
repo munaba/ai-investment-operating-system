@@ -13,8 +13,15 @@ Output contract (Hermes delivers stdout; exit 1 = alert):
 
 Words such as "error", "failed" or "WARNING" in the app's own log lines
 never trigger an alert on their own.
+
+After the tick, whatever its result, the wrapper also:
+  - backs up the database and publishes the dashboard once the session has
+    closed, or on the next working day if the laptop was off at the close;
+  - reruns a v2 ranking that failed, once an hour until it succeeds.
 """
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -24,12 +31,13 @@ from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from time import sleep
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import aios_v2_rank  # noqa: E402
+
 # The AIOS checkout this machine runs from (ops/setup_server.ps1 sets AIOS_REPO).
 REPO = os.environ.get("AIOS_REPO") or r"F:\My Son"
 PY = os.path.join(REPO, ".venv", "Scripts", "python.exe")
 PUBLISH_SCRIPT = Path(REPO) / "Dashboard" / "publish_snapshot.py"
-# Publish the dashboard snapshot once the day's closing review has run.
-PUBLISH_AFTER_JOB = "daily_review"
 STATE_DIR = Path(os.environ.get("AIOS_WRAPPER_DIR") or Path(os.environ["LOCALAPPDATA"]) / "AIOS")
 LOG = STATE_DIR / "idx_tick.log"
 OLD = STATE_DIR / "idx_tick.log.old"
@@ -47,6 +55,7 @@ WIB = timezone(timedelta(hours=7), "WIB")
 # Yahoo is only needed while session_scan can fire (IDX open session,
 # Business/idx_market_calendar.py: 09:00-12:00 and 13:30-15:49).
 FETCH_WINDOWS = ((time(9, 0), time(12, 0)), (time(13, 30), time(15, 49)))
+SESSION_CLOSE = FETCH_WINDOWS[-1][1]
 
 # Jobs that run on every eligible tick; silent when they succeed.
 ROUTINE_JOBS = {"data_health_check", "session_scan"}
@@ -73,21 +82,16 @@ def in_fetch_window(now):
 
 def yahoo_ok():
     try:
-        r = subprocess.run([PY, "-c", PROBE_CODE], cwd=REPO, capture_output=True, text=True, timeout=25)
-        return r.returncode == 0
+        return aios_v2_rank.run_python("-c", PROBE_CODE, timeout=25).returncode == 0
     except (subprocess.TimeoutExpired, OSError):
         return False
 
 
 def run_tick():
-    p = subprocess.run(
-        [PY, "main.py", "scheduler", "idx-tick"],
-        cwd=REPO,
-        env={**os.environ, "PYTHONPATH": "."},
-        capture_output=True,
-        text=True,
-        timeout=240,
-    )
+    try:
+        p = aios_v2_rank.run_python("main.py", "scheduler", "idx-tick", timeout=240)
+    except subprocess.TimeoutExpired:
+        return -1, "", "timed out after 240s"
     return p.returncode, p.stdout, p.stderr
 
 
@@ -96,7 +100,7 @@ def publish_snapshot():
     if not PUBLISH_SCRIPT.is_file():
         return True, "publish skipped: Dashboard/publish_snapshot.py not present"
     try:
-        p = subprocess.run([PY, str(PUBLISH_SCRIPT)], cwd=REPO, capture_output=True, text=True, timeout=180)
+        p = aios_v2_rank.run_python(str(PUBLISH_SCRIPT), timeout=180)
     except subprocess.TimeoutExpired:
         return False, "publish timed out after 180s"
     return p.returncode == 0, (p.stdout + p.stderr).strip()
@@ -107,11 +111,8 @@ BACKUP_KEEP = 14  # daily backups kept in data\backups
 
 def backup_db():
     """Run `main.py backup --keep N` (verified backup + retention); returns (ok, output)."""
-    if "prune_backups" not in (Path(REPO) / "main.py").read_text(encoding="utf-8", errors="ignore"):
-        return True, "backup skipped: this checkout's main.py has no --keep support yet"
     try:
-        p = subprocess.run([PY, "main.py", "backup", "--keep", str(BACKUP_KEEP)], cwd=REPO,
-                           env={**os.environ, "PYTHONPATH": "."}, capture_output=True, text=True, timeout=180)
+        p = aios_v2_rank.run_python("main.py", "backup", "--keep", str(BACKUP_KEEP), timeout=180)
     except subprocess.TimeoutExpired:
         return False, "backup timed out after 180s"
     return p.returncode == 0, (p.stdout + p.stderr).strip()
@@ -177,7 +178,54 @@ def detail_json(detail):
         return {}
 
 
-def main(now=None, probe=yahoo_ok, tick=run_tick, publish=publish_snapshot, backup=backup_db, wait=sleep):
+def closing_date(now):
+    """The latest weekday whose session has closed. The backup and the
+    published dashboard should cover it (a holiday just gets an extra one)."""
+    day = now.date()
+    if now.timetz().replace(tzinfo=None) < SESSION_CLOSE:
+        day -= timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day.isoformat()
+
+
+def closing_steps(now, steps, quiet=False):
+    """Run each step that has not covered `closing_date` yet; a failed one is
+    tried again on the next tick and alerts once a day. `quiet`: do not report
+    success (no job ran on this tick, e.g. an exchange holiday)."""
+    due, rc = closing_date(now), 0
+    for name, step in steps:
+        if load_state().get(f"{name}_done", "") >= due:
+            continue
+        ok, output = step()
+        write_log(now, f"{name.upper()} ok={ok} {output[-MAX_FIELD:]!r}")
+        if ok:
+            state = load_state()
+            state[f"{name}_done"] = due
+            save_state(state)
+            if not quiet:
+                print(f"AIOS {name}: {output.splitlines()[-1] if output else 'done'}")
+        elif once_per_day(f"{name}_failed", now.date().isoformat()):
+            rc = alert(f"{name} for {due} failed (will retry next tick)", output, "")
+    return rc
+
+
+def retry_rankings(now, rank=aios_v2_rank.run):
+    """Rerun failed v2 rankings: Yahoo sometimes fills the last session hours
+    late, and a ranking missed on a rebalance day moves the rebalance."""
+    if now.minute >= 5:  # first tick of the hour only
+        return
+    for market in ("idx", "us"):
+        if not aios_v2_rank.failed_marker(market).exists():
+            continue
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = rank(market)
+        if rc == 0:  # the failure itself was already reported
+            print(f"AIOS v2 {market.upper()} retry succeeded\n{out.getvalue().strip()}")
+
+
+def main(now=None, probe=yahoo_ok, tick=run_tick, publish=publish_snapshot, backup=backup_db, wait=sleep,
+         rank=aios_v2_rank.run):
     now = now or now_wib()
     today = now.date().isoformat()
 
@@ -192,26 +240,33 @@ def main(now=None, probe=yahoo_ok, tick=run_tick, publish=publish_snapshot, back
             return 1
         return 0
 
+    rc, idle = report_tick(now, today, tick)
+    retry_rankings(now, rank)
+    return max(rc, closing_steps(now, (("backup", backup), ("publish", publish)), quiet=idle))
+
+
+def report_tick(now, today, tick):
+    """Run and report one tick; returns (exit code, True if no job was due)."""
     rc, out, err = tick()
     write_log(now, f"rc={rc} stdout={out[-MAX_FIELD:]!r} stderr={err[-MAX_FIELD:]!r}")
 
     if rc != 0:
-        return alert(f"rc={rc}", out, err)
+        return alert(f"rc={rc}", out, err), False
     if "Traceback" in err or "Traceback" in out:
-        return alert("Traceback in output", out, err)
+        return alert("Traceback in output", out, err), False
 
     header, no_job, jobs = parse_jobs(out)
     if not header or (not jobs and not no_job):
-        return alert("unrecognised idx-tick output", out, err)
+        return alert("unrecognised idx-tick output", out, err), False
 
     bad = [j for j in jobs if j["att"] == "True" and j["out"] != "SUCCESS"]
     if bad:
-        return alert(", ".join(f"{j['job']}={j['out']}" for j in bad), out, err)
+        return alert(", ".join(f"{j['job']}={j['out']}" for j in bad), out, err), False
 
     for j in jobs:
         if j["job"] == "session_scan" and j["att"] == "True":
             if detail_json(j["detail"]).get("total_symbols", 0) == 0 and once_per_day("empty_scan", today):
-                return alert("session_scan ranked 0 symbols", out, err)
+                return alert("session_scan ranked 0 symbols", out, err), False
 
     lines = []
     for j in jobs:
@@ -221,40 +276,9 @@ def main(now=None, probe=yahoo_ok, tick=run_tick, publish=publish_snapshot, back
         extra = d.get("status") or d.get("title") or ""
         lines.append(f"AIOS {j['job']}: {j['out']}" + (f" ({extra})" if extra else ""))
 
-    # Closing steps (backup, then publish) start on the tick where
-    # daily_review ran and are retried on later ticks the same day until
-    # each succeeds once (2026-11-24: the single 15:50 attempt timed out
-    # and nothing tried again).
-    state = load_state()
-    if any(j["job"] == PUBLISH_AFTER_JOB and j["att"] == "True" for j in jobs):
-        state["closing_date"] = today
-        save_state(state)
-    if state.get("closing_date") == today:
-        if state.get("backup_done") != today:
-            ok, output = backup()
-            write_log(now, f"BACKUP ok={ok} {output[-MAX_FIELD:]!r}")
-            if not ok:
-                if lines:
-                    print("\n".join(lines))
-                return alert("daily database backup failed (will retry next tick)", output, "")
-            state["backup_done"] = today
-            save_state(state)
-            lines.append(f"AIOS backup: {output.splitlines()[-1] if output else 'done'}")
-
-        if state.get("publish_done") != today:
-            ok, output = publish()
-            write_log(now, f"PUBLISH ok={ok} {output[-MAX_FIELD:]!r}")
-            if not ok:
-                if lines:
-                    print("\n".join(lines))
-                return alert("dashboard snapshot publish failed (will retry next tick)", output, "")
-            state["publish_done"] = today
-            save_state(state)
-            lines.append(f"AIOS dashboard: {output.splitlines()[-1] if output else 'published'}")
-
     if lines:
         print("\n".join(lines))
-    return 0
+    return 0, no_job
 
 
 if __name__ == "__main__":
