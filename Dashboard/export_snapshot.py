@@ -47,18 +47,18 @@ EXPORTED_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "account_id", "mode", "currency", "asset_class", "cash", "equity", "buying_power", "created_at", "updated_at",
     )),
     "positions": ("created_at", (
-        "position_id", "symbol", "direction", "quantity", "average_price", "realized_pnl", "status",
+        "position_id", "account_id", "symbol", "direction", "quantity", "average_price", "realized_pnl", "status",
         "stop_loss", "take_profit", "created_at", "updated_at",
     )),
     "orders": ("created_at", (
-        "order_id", "symbol", "action", "quantity", "requested_price", "filled_price", "filled_quantity",
+        "order_id", "account_id", "symbol", "action", "quantity", "requested_price", "filled_price", "filled_quantity",
         "status", "created_at", "updated_at", "filled_at",
     )),
     "trades": ("executed_at", (
-        "trade_id", "order_id", "symbol", "action", "quantity", "fill_price", "fee", "tax", "executed_at",
+        "trade_id", "order_id", "account_id", "symbol", "action", "quantity", "fill_price", "fee", "tax", "executed_at",
     )),
     "portfolio_snapshots": ("timestamp", (
-        "snapshot_id", "cash", "market_value", "equity", "realized_pnl", "unrealized_pnl", "exposure",
+        "snapshot_id", "account_id", "cash", "market_value", "equity", "realized_pnl", "unrealized_pnl", "exposure",
         "drawdown", "timestamp",
     )),
     "daily_performance": ("timestamp", (

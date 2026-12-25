@@ -379,10 +379,8 @@ class SustainedUseReportService:
             lines.append("    (none in this window)")
         for record in drawdown.records:
             lines.append(
-                f"    daily_performance_id={record.daily_performance_id}  "
-                f"start_timestamp={record.start_timestamp}  end_timestamp={record.end_timestamp}  "
-                f"net_result={record.net_result}  drawdown={record.drawdown}  "
-                f"starting_equity={record.starting_equity}  ending_equity={record.ending_equity}"
+                f"    snapshot_id={record.snapshot_id}  timestamp={record.timestamp}  "
+                f"equity={record.equity}  drawdown={record.drawdown}  realized_pnl={record.realized_pnl}"
             )
         lines.append("")
         return lines
