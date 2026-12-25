@@ -1,3 +1,5 @@
+"""Table ``llm_output_audit``: a log of AI model answers. No code uses it any more."""
+
 from __future__ import annotations
 
 from .migrations import Migration

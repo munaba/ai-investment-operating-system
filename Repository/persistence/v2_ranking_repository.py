@@ -1,4 +1,5 @@
-"""Persists v2 rankings (``v2_rankings``, migration version 35)."""
+"""The v2 rankings (``v2_rankings``) and the results of finished rebalances (``v2_outcomes``)."""
+
 from __future__ import annotations
 
 import json
@@ -23,8 +24,7 @@ class V2RankingRow:
 
 
 class V2RankingRepository(BasePersistenceRepository):
-    """One ranking per (market, signal date); a rerun for the same date
-    replaces it atomically."""
+    """One ranking per market and signal date. Saving it again replaces it in one transaction."""
 
     def save_ranking(
         self,
@@ -69,7 +69,7 @@ class V2RankingRepository(BasePersistenceRepository):
         return result.rows[0]["d"] if result.rows else None
 
     def last_rebalance_date(self, market: str, before: str | None = None) -> str | None:
-        """Latest rebalance signal date, optionally strictly before ``before``."""
+        """The newest rebalance date, or the newest one before ``before``."""
         sql = "SELECT MAX(signal_date) AS d FROM v2_rankings WHERE market = ? AND is_rebalance = 1"
         params: tuple = (market,)
         if before is not None:
@@ -97,7 +97,7 @@ class V2RankingRepository(BasePersistenceRepository):
         return [r["d"] for r in result.rows]
 
     def save_outcomes(self, market: str, signal_date: str, window: HoldingWindow, recorded_at: str) -> None:
-        """Write once: a recorded outcome is never replaced."""
+        """Write once: an outcome that is stored is never replaced."""
         value = lambda x: None if pd.isna(x) else float(x)
         rows = [
             (market, signal_date, symbol, window.entry_date.isoformat(), window.exit_date.isoformat(),

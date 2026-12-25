@@ -1,22 +1,14 @@
-"""Shared ``ServiceContext.metadata`` key names, used across all services.
+"""Names of the ``ServiceContext.metadata`` keys.
 
-Every service previously read/wrote its metadata keys as inline string
-literals (e.g. ``context.get_metadata("history", None)``). This module
-centralizes those literal key names as class attributes on
-:class:`MetadataKeys`, so a key is spelled once and typos become import-time
-(attribute) errors instead of silent metadata-lookup misses.
-
-Default *values* live in ``Core.request_defaults``.
+Use these constants, so a typo raises an error instead of missing a value silently.
+Default values live in ``Core.request_defaults``.
 """
 
 from __future__ import annotations
 
 
 class MetadataKeys:
-    """Canonical ``ServiceContext.metadata`` key names.
-
-    Grouped by the service that produces or reads each key.
-    """
+    """Key names, grouped by the service that writes or reads them."""
 
     # --- Request-level ---
     TICKER = "ticker"

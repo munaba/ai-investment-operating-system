@@ -8,17 +8,9 @@ from Database.models import Trade
 
 @dataclass
 class TradeExecutionStatistics:
-    """Pure execution statistics computed over a ``List[Trade]``.
+    """Counts, volume in shares, costs and first and last time of a list of trades.
 
-    Sprint 6 STEP 2 scope: EXECUTION STATISTICS ONLY -- volume, fee,
-    tax, and timing facts that are directly readable off ``Trade``
-    itself. Deliberately excludes anything derived from profit/loss
-    (``realized_pnl`` does not exist on ``Trade`` -- see Sprint 6
-    STEP 2 STOP-rule discussion), such as win rate, expectancy,
-    average win/loss, profit factor, or drawdown. Those are reserved
-    for a later STEP once a genuine realized-P/L source is available.
-
-    No field beyond the ten below may be added here.
+    Trades carry no profit or loss, see ``PositionPerformanceStatistics`` for that.
     """
 
     total_trades: int
@@ -32,50 +24,14 @@ class TradeExecutionStatistics:
 
 
 class TradeStatisticsEngine:
-    """Computes :class:`TradeExecutionStatistics` from a ``List[Trade]``.
-
-    Pure business object -- no dependency, no repository, no database,
-    no composition-root wiring (mirrors ``Business.ranking_engine.
-    RankingEngine``/``Business.recommendation_service.
-    RecommendationService``/``Business.report_service.ReportService``:
-    constructed directly by whatever future STEP needs it, never
-    exposed on ``ApplicationGraph``).
-
-    Reads only ``Trade`` fields that already exist as of Sprint 4
-    STEP 4 (``action``, ``quantity``, ``fee``, ``tax``,
-    ``executed_at``). Never reads ``Position``, ``Account``,
-    ``RankingSnapshot``, any repository, or the database directly --
-    the caller is responsible for having already fetched the
-    ``List[Trade]`` (e.g. via ``Repository.persistence.
-    performance_repository.PerformanceRepository.get_all_trades``).
-
-    Performs no sorting, filtering, grouping, SQL, pandas, or numpy --
-    a single plain loop over the list as given. ``first_trade_time``/
-    ``last_trade_time`` are therefore the first/last element's
-    ``executed_at`` *in the order the list was received*, not
-    chronologically sorted -- ordering, if any is required, is the
-    caller's responsibility (e.g. ``PerformanceRepository.
-    get_all_trades`` already returns trades ordered by
-    ``executed_at`` ascending).
-    """
+    """Summarizes trades. Reads no database."""
 
     def __init__(self) -> None:
-        """No dependency of any kind."""
+        """Nothing to set up."""
 
     def calculate(self, trades: List[Trade]) -> TradeExecutionStatistics:
-        """Compute execution statistics over ``trades``.
-
-        Does not mutate ``trades`` or any element within it.
-
-        Args:
-            trades: The trades to summarize, in the order the caller
-                wants ``first_trade_time``/``last_trade_time`` derived
-                from (this method does not sort them).
-
-        Returns:
-            A :class:`TradeExecutionStatistics` with every numeric
-            field ``0`` and both timestamp fields ``None`` if
-            ``trades`` is empty.
+        """Summarize ``trades``. It does not sort them: the first and last time are those of the
+        first and last trade in the list, ``None`` for an empty list.
         """
         total_trades = 0
         buy_trades = 0

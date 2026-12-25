@@ -1,71 +1,7 @@
-"""``SustainedUseReportService`` -- Phase H Task 3 ("Sustained-Use
-Review Report", reporting/formatting layer only).
+"""SustainedUseReportService: turns a ``SustainedUseReviewResult`` into text.
 
-Turns an already-computed
-``Services.sustained_use_review_service.SustainedUseReviewResult``
-(Phase H Task 2, produced by
-``SustainedUseReviewService.generate_review()``) into a durable,
-human-readable evidence report. This module is a pure adapter,
-mirroring ``Business.report_service.ReportService``'s "pure adapter,
-no IO" pattern: it reads fields off an already-frozen result and
-formats them, nothing more.
-
-This service explicitly does NOT:
-
-    * recalculate, re-derive, or second-guess any evidence value --
-      every number/string/tuple already present on
-      ``SustainedUseReviewResult`` (and the ``WindowMetadata``/
-      ``AvailabilityEvidence``/``DataFreshnessEvidence``/
-      ``AlertUsefulnessEvidence``/``PlanJournalAdherenceEvidence``/
-      ``PaperReconciliationEvidence``/``DrawdownProcessEvidence``/
-      ``StrategyRegimeEvidence``/``EvidenceLimitation`` sections it
-      carries) is copied through verbatim;
-    * call any repository, service, or engine itself -- it is
-      constructed with **no** collaborator at all (mirrors
-      ``ReportService()``'s own no-dependency constructor) and reads
-      only the ``SustainedUseReviewResult`` object handed to
-      ``build_report()``;
-    * generate its own timestamp -- ``SustainedUseReviewReport.
-      generated_at`` is copied verbatim from
-      ``SustainedUseReviewResult.generated_at`` (the moment the
-      *review* was assembled), never ``datetime.now()`` re-stamped at
-      report-formatting time, so that formatting the same
-      already-computed result twice (e.g. across a process restart)
-      produces byte-identical output;
-    * write anything anywhere -- no repository ``.create``/``.update``/
-      ``.record`` call exists in this module, no file is opened, no
-      order/trade/journal/window row is ever touched. Purely an
-      in-memory, read-only transformation of one dataclass into
-      another.
-
-Determinism: ``build_report()`` performs no randomness, no wall-clock
-read, no set/dict iteration over an unordered collection -- every
-tuple on ``SustainedUseReviewResult`` is already deterministically
-ordered by ``SustainedUseReviewService`` itself (sorted by the
-underlying row's own id/timestamp), so rendering the same result
-object (or two separately-built-but-identical result objects, e.g.
-across a restart against the same on-disk database) always yields the
-exact same ``SustainedUseReviewReport.lines``/``.text``.
-
-Evidence-status vocabulary (unchanged, reused verbatim from
-``Services.sustained_use_review_service``): ``AVAILABLE`` /
-``NOT_AVAILABLE`` / ``INSUFFICIENT_DATA`` / ``EXTERNAL_BLOCKED``. This
-module does not define its own status vocabulary -- it only ever
-prints the status string already on the result, never translates or
-collapses it.
-
-Traceability: every source record already carried on the result
-(``SchedulerJobRun``, ``AuditEvent``, ``TelegramCommandAudit``,
-``NotificationDedupState``, ``DecisionBrief``, ``JournalEntry``,
-``DailyPerformance``) is rendered with its own real id/timestamp
-field(s) still visible in the report text, so any line can be traced
-back to the exact row it came from via that row's own repository.
-
-No human CONTINUE/SIMPLIFY/AUTHORIZE-FUTURE-BROKER-INVESTIGATION
-decision is rendered anywhere in this report -- that decision remains
-explicitly out of scope (see
-``Services.sustained_use_review_service`` module docstring and the
-Phase H roadmap); this module only ever prints evidence.
+It only formats. It reads no data and no clock, so the same result always gives the
+same text. Rows keep their id and timestamp, so each line can be traced to its source.
 """
 
 from __future__ import annotations
@@ -84,18 +20,9 @@ _SUBRULE = "-" * 72
 
 @dataclass(frozen=True)
 class SustainedUseReviewReport:
-    """A durable, deterministic, human-readable rendering of one
-    already-computed ``SustainedUseReviewResult``.
+    """The rendered report.
 
-    Attributes:
-        result: The exact, untouched ``SustainedUseReviewResult`` this
-            report was built from -- kept on the report itself so a
-            caller/test can cross-check any rendered line against its
-            own original evidence value.
-        generated_at: Copied verbatim from ``result.generated_at``
-            (see module docstring -- never re-stamped here).
-        lines: The report body, one already-formatted line per entry,
-            in deterministic, fixed section order.
+    ``generated_at`` is the time of the review, not the time of the formatting.
     """
 
     result: SustainedUseReviewResult
@@ -104,36 +31,13 @@ class SustainedUseReviewReport:
 
     @property
     def text(self) -> str:
-        """The full report as one newline-joined string."""
         return "\n".join(self.lines)
 
 
 class SustainedUseReportService:
-    """Builds one :class:`SustainedUseReviewReport` from one
-    caller-supplied :class:`SustainedUseReviewResult`.
-
-    No constructor argument (mirrors ``Business.report_service.
-    ReportService``) -- every value this service reads comes from the
-    ``result`` parameter of ``build_report()`` itself, never from a
-    repository, service, or engine this class holds a reference to.
-    """
+    """Renders the evidence review, section by section."""
 
     def build_report(self, result: SustainedUseReviewResult) -> SustainedUseReviewReport:
-        """Render ``result`` into a :class:`SustainedUseReviewReport`.
-
-        Read-only: reads attributes off ``result`` and its nested
-        evidence dataclasses only. Never calls ``.generate_review()``,
-        never recalculates a count, never re-derives a status.
-
-        Args:
-            result: An already-built ``SustainedUseReviewResult``
-                (typically ``SustainedUseReviewService.
-                generate_review()``'s own return value).
-
-        Returns:
-            A frozen ``SustainedUseReviewReport`` whose
-            ``generated_at`` equals ``result.generated_at`` verbatim.
-        """
         lines: List[str] = []
         lines.extend(self._render_header(result))
         lines.extend(self._render_window(result))
@@ -149,8 +53,6 @@ class SustainedUseReportService:
         return SustainedUseReviewReport(
             result=result, generated_at=result.generated_at, lines=tuple(lines)
         )
-
-    # -- header/footer ----------------------------------------------------
 
     @staticmethod
     def _render_header(result: SustainedUseReviewResult) -> List[str]:
@@ -171,8 +73,6 @@ class SustainedUseReportService:
     def _render_footer(result: SustainedUseReviewResult) -> List[str]:
         return ["", _RULE, "END OF SUSTAINED-USE REVIEW EVIDENCE REPORT", _RULE]
 
-    # -- section 1: window metadata ----------------------------------------
-
     @staticmethod
     def _render_window(result: SustainedUseReviewResult) -> List[str]:
         window = result.window
@@ -187,8 +87,6 @@ class SustainedUseReportService:
             f"  window_status : {window.window_status}",
             "",
         ]
-
-    # -- section 2: availability -------------------------------------------
 
     @staticmethod
     def _render_availability(result: SustainedUseReviewResult) -> List[str]:
@@ -216,8 +114,6 @@ class SustainedUseReportService:
         lines.append("")
         return lines
 
-    # -- section 3: data freshness ------------------------------------------
-
     @staticmethod
     def _render_data_freshness(result: SustainedUseReviewResult) -> List[str]:
         freshness = result.data_freshness
@@ -243,8 +139,6 @@ class SustainedUseReportService:
             lines.append(f"    id={event.id}  created_at={event.created_at}  payload={event.payload!r}")
         lines.append("")
         return lines
-
-    # -- section 4: alert usefulness -----------------------------------------
 
     @staticmethod
     def _render_alert_usefulness(result: SustainedUseReviewResult) -> List[str]:
@@ -290,8 +184,6 @@ class SustainedUseReportService:
         lines.append("")
         return lines
 
-    # -- section 5: plan/journal adherence -----------------------------------
-
     @staticmethod
     def _render_plan_journal_adherence(result: SustainedUseReviewResult) -> List[str]:
         adherence = result.plan_journal_adherence
@@ -336,8 +228,6 @@ class SustainedUseReportService:
         lines.append("")
         return lines
 
-    # -- section 6: paper reconciliation -------------------------------------
-
     @staticmethod
     def _render_paper_reconciliation(result: SustainedUseReviewResult) -> List[str]:
         reconciliation = result.paper_reconciliation
@@ -362,8 +252,6 @@ class SustainedUseReportService:
         lines.append("")
         return lines
 
-    # -- section 7: drawdown/process metrics ----------------------------------
-
     @staticmethod
     def _render_drawdown_process(result: SustainedUseReviewResult) -> List[str]:
         drawdown = result.drawdown_process
@@ -385,8 +273,6 @@ class SustainedUseReportService:
         lines.append("")
         return lines
 
-    # -- section 8: strategy/regime ---------------------------------------------
-
     @staticmethod
     def _render_strategy_regime(result: SustainedUseReviewResult) -> List[str]:
         strategy_regime = result.strategy_regime
@@ -405,8 +291,6 @@ class SustainedUseReportService:
             lines.append(f"  market_regime_breakdown  : {strategy_regime.market_regime_breakdown!r}")
         lines.append("")
         return lines
-
-    # -- section 9: known limitations --------------------------------------------
 
     @staticmethod
     def _render_known_limitations(result: SustainedUseReviewResult) -> List[str]:

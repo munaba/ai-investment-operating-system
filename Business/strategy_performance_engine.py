@@ -1,23 +1,6 @@
-"""StrategyPerformanceEngine -- ACTIVATION 7 (performance per strategy).
+"""StrategyPerformanceEngine: profit and loss statistics per strategy.
 
-Aggregates ``Position.realized_pnl`` -- the single, already-existing
-episode P/L field ("Gunakan Position.realized_pnl sebagai P/L episode
-yang sudah existing") -- per strategy label, over a list of already-
-resolved closed-episode outcomes.
-
-This engine performs ONLY performance aggregation per strategy -- no
-market regime, no other metric beyond the counts/gross/net/average
-fields ``Business.position_performance_engine.PositionPerformanceEngine``
-already establishes for the whole-account case (this engine mirrors
-that exact set of fields, just grouped by strategy instead of summed
-over every position).
-
-Never reads ``Position``, ``Trade``, ``Order``, any repository, or the
-database -- every input is already resolved by the caller (see
-``Business.strategy_performance_service.StrategyPerformanceService``,
-the sole production caller, which is also the one place the
-``strategy`` label itself -- ``"recommendation_following"`` /
-``"manual"`` / ``"mixed"`` -- is derived).
+``StrategyPerformanceService`` decides which strategy an episode belongs to.
 """
 
 from __future__ import annotations
@@ -28,18 +11,9 @@ from typing import Dict, List
 
 @dataclass
 class EpisodeStrategyOutcome:
-    """One closed position episode's strategy label and P/L.
+    """One closed position episode.
 
-    Plain data-in, no ``Trade``/``Order``/``Position`` reference of
-    any kind -- keeps this engine a pure ``str``/``float`` aggregator,
-    mirroring ``Business.profit_factor_engine.ProfitFactorEngine``'s
-    own minimal-input style.
-
-    Attributes:
-        strategy: ``"recommendation_following"``, ``"manual"``, or
-            ``"mixed"`` -- already resolved by the caller.
-        realized_pnl: The closed episode's ``Position.realized_pnl``,
-            verbatim -- already resolved by the caller.
+    ``strategy`` is ``recommendation_following``, ``manual`` or ``mixed``.
     """
 
     strategy: str
@@ -48,13 +22,8 @@ class EpisodeStrategyOutcome:
 
 @dataclass
 class StrategyPerformanceStatistics:
-    """Performance statistics for one ``strategy`` label, aggregated
-    over every closed episode carrying that label.
-
-    Mirrors ``Business.position_performance_engine.
-    PositionPerformanceStatistics`` field-for-field, plus ``strategy``
-    and ``closed_episodes`` for traceability back to the group this
-    row describes -- no additional metric beyond that.
+    """Statistics of all closed episodes of one strategy. ``gross_loss`` and ``average_loss`` are
+    positive numbers.
     """
 
     strategy: str
@@ -70,43 +39,15 @@ class StrategyPerformanceStatistics:
 
 
 class StrategyPerformanceEngine:
-    """Computes one :class:`StrategyPerformanceStatistics` per
-    distinct ``strategy`` label from a ``List[EpisodeStrategyOutcome]``.
-
-    Pure business object -- no dependency, no repository, no
-    database, no composition-root wiring beyond being constructed and
-    handed to whatever caller assembles it (mirrors
-    ``Business.position_performance_engine.PositionPerformanceEngine``).
-
-    Performs no sorting, filtering, or grouping across accounts/
-    symbols -- a single plain loop over the list as given, grouped
-    only by the already-resolved ``strategy`` label each outcome
-    carries.
-    """
+    """Groups outcomes by strategy. Reads no database."""
 
     def __init__(self) -> None:
-        """No dependency of any kind."""
+        """Nothing to set up."""
 
     def calculate(
         self, outcomes: List[EpisodeStrategyOutcome]
     ) -> Dict[str, StrategyPerformanceStatistics]:
-        """Aggregate ``outcomes`` into one
-        :class:`StrategyPerformanceStatistics` per distinct
-        ``strategy`` label.
-
-        Does not mutate ``outcomes`` or any element within it.
-
-        Args:
-            outcomes: One :class:`EpisodeStrategyOutcome` per closed
-                position episode, in the order given -- this method
-                performs no sorting/filtering.
-
-        Returns:
-            A ``dict`` mapping every distinct ``strategy`` label
-            observed in ``outcomes`` to its
-            :class:`StrategyPerformanceStatistics`. Empty ``dict`` for
-            an empty ``outcomes`` list.
-        """
+        """Return the statistics per strategy found in ``outcomes``."""
         grouped: Dict[str, List[float]] = {}
         for outcome in outcomes:
             grouped.setdefault(outcome.strategy, []).append(outcome.realized_pnl)

@@ -16,9 +16,9 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(bot)?\d{6,12}:[A-Za-z0-9_-]{30,}"), r"\1<redacted-telegram-token>"),
     # Discord webhook id/token.
     (re.compile(r"(discord(?:app)?\.com/api/webhooks/)\d+/[A-Za-z0-9_-]+"), r"\1<redacted>"),
-    # Google API keys (Gemini).
+    # Google API keys.
     (re.compile(r"AIza[0-9A-Za-z_-]{30,}"), "<redacted-google-key>"),
-    # sk-... keys (OpenAI style, also used by the local 9router gateway).
+    # sk-... keys (OpenAI style).
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), "<redacted-key>"),
     (re.compile(r"(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE), r"\1<redacted>"),
     # key=/token=/API_KEY= with a bare or quoted value (word boundary, so

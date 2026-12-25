@@ -1,5 +1,3 @@
-"""Normalized result value object returned by every :class:`BaseService`."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -8,21 +6,14 @@ from typing import Any, Dict, Optional
 
 @dataclass
 class ServiceResult:
-    """Uniform outcome returned by any service's :meth:`BaseService.execute`.
-
-    Every service, regardless of what it does internally, returns this same
-    shape -- callers (agents, executors, other services) never need to know
-    a service's concrete return type.
+    """The outcome of ``BaseService.execute``.
 
     Attributes:
-        success: Whether the service execution succeeded.
-        message: Human-readable summary of the outcome.
-        data: The service's actual payload/result, if any.
-        metadata: Optional free-form extra context (e.g. cache hit, source).
-        execution_time_ms: How long :meth:`BaseService.execute` took, in
-            milliseconds.
-        error: The exception that caused failure, when ``success`` is
-            ``False``; ``None`` on success.
+        message: Short summary for people.
+        data: The payload; its shape depends on the service.
+        metadata: Extra context, for example the request parameters.
+        execution_time_ms: Duration in milliseconds.
+        error: The exception behind a failure, None on success.
     """
 
     success: bool
@@ -40,14 +31,6 @@ class ServiceResult:
         metadata: Optional[Dict[str, Any]] = None,
         execution_time_ms: float = 0.0,
     ) -> "ServiceResult":
-        """Build a successful :class:`ServiceResult`.
-
-        Args:
-            data: The service's result payload.
-            message: Optional human-readable summary.
-            metadata: Optional extra context.
-            execution_time_ms: How long execution took, in milliseconds.
-        """
         return cls(
             success=True,
             message=message,
@@ -64,15 +47,7 @@ class ServiceResult:
         metadata: Optional[Dict[str, Any]] = None,
         execution_time_ms: float = 0.0,
     ) -> "ServiceResult":
-        """Build a failed :class:`ServiceResult`.
-
-        Args:
-            error: The exception that caused the failure.
-            message: Optional human-readable summary. Defaults to
-                ``str(error)`` when omitted.
-            metadata: Optional extra context.
-            execution_time_ms: How long execution took, in milliseconds.
-        """
+        """Build a failed result. ``message`` defaults to ``str(error)``."""
         return cls(
             success=False,
             message=message or str(error),

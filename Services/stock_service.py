@@ -1,3 +1,8 @@
+"""StockService: price history and company info of one ticker from Yahoo Finance.
+
+``yfinance`` is imported on first use, so this module loads without it.
+"""
+
 from __future__ import annotations
 
 import time
@@ -14,23 +19,17 @@ from Services.metadata_keys import MetadataKeys
 
 logger = get_logger(__name__)
 
-# Best-effort candidate key names for extracting valuation/profitability
-# metrics from yfinance's ``Ticker.info`` dict. Tried in order; the first
-# key present in ``info`` wins. Key names are not guaranteed by yfinance
-# across versions/tickers, hence the fallback list per metric.
+# Yahoo does not always fill the same key. The first key with a value wins.
 _PER_INFO_KEYS: Tuple[str, ...] = ("trailingPE", "forwardPE")
 _ROE_INFO_KEYS: Tuple[str, ...] = ("returnOnEquity",)
 _DIVIDEND_YIELD_INFO_KEYS: Tuple[str, ...] = ("dividendYield", "trailingAnnualDividendYield")
 
 
 class StockService(BaseService):
-    """Fetches OHLCV history and company info for a ticker via ``yfinance``.
+    """Fetches OHLCV history and company info of one ticker.
 
-    Attributes:
-        yfinance_module: The ``yfinance``-compatible module used to fetch
-            data. Defaults to ``None``, meaning the real ``yfinance``
-            package is imported lazily on first use. Ignored when
-            ``stock_repository`` is provided (see below).
+    ``yfinance_module`` replaces the real module in tests. It is ignored when a
+    ``stock_repository`` is given.
     """
 
     def __init__(
@@ -38,23 +37,6 @@ class StockService(BaseService):
         yfinance_module: Optional[Any] = None,
         stock_repository: Optional[StockDataRepository] = None,
     ) -> None:
-        """Initialize the service without importing ``yfinance`` yet.
-
-        Args:
-            yfinance_module: Optional substitute for the real ``yfinance``
-                module, exposing the same ``Ticker(symbol)`` interface.
-                Intended for tests; production callers should omit this.
-                Ignored when ``stock_repository`` is provided.
-            stock_repository: Optional pre-built
-                :class:`~Repository.external.stock_data_repository.StockDataRepository`
-                to use directly (Task 1B addition, additive only --
-                Composition Root injection seam). When provided,
-                ``yfinance_module`` is ignored entirely and this instance
-                is held as-is, never copied or wrapped. When omitted
-                (the default), behavior is exactly what it was before
-                this seam existed: a ``StockDataRepository`` is
-                constructed internally from ``yfinance_module``.
-        """
         self._yfinance_module: Optional[Any] = yfinance_module
         if stock_repository is not None:
             self._stock_repository = stock_repository
@@ -63,26 +45,17 @@ class StockService(BaseService):
 
     @property
     def name(self) -> str:
-        """Unique identifier for this service."""
         return "stock_service"
 
     @property
     def description(self) -> str:
-        """Short human-readable description of what this service does."""
         return "Fetches OHLCV price history, volume, and company info for a stock ticker via yfinance."
 
     @property
     def category(self) -> str:
-        """Logical grouping this service belongs to."""
         return "market_data"
 
     def _resolve_yfinance(self) -> Any:
-        """Return the injected ``yfinance``-compatible module, or import the real one.
-
-        Raises:
-            ImportError: If no module was injected and the real ``yfinance``
-                package is not installed.
-        """
         if self._yfinance_module is not None:
             return self._yfinance_module
         import yfinance as yf  # noqa: PLC0415 - intentionally lazy, see module docstring
@@ -91,43 +64,19 @@ class StockService(BaseService):
 
     @staticmethod
     def _elapsed_ms(started_at: float) -> float:
-        """Compute elapsed milliseconds since ``started_at`` (a ``time.monotonic()`` reading)."""
+        """Milliseconds since ``started_at``, a ``time.monotonic()`` reading."""
         return (time.monotonic() - started_at) * 1000
 
     @staticmethod
     def _extract_latest_close(history_records: List[Dict[str, Any]]) -> Optional[Any]:
-        """Best-effort extraction of the latest closing price already present in ``history_records``.
-
-        Does not fetch any new data -- only reads the ``"Close"`` field of
-        the last record already produced in this call.
-
-        Args:
-            history_records: OHLCV records as already built in ``execute()``
-                (e.g. via ``history.reset_index().to_dict(orient="records")``).
-
-        Returns:
-            The ``"Close"`` value of the last record, or ``None`` if
-            ``history_records`` is empty or the last record has no
-            ``"Close"`` field.
-        """
+        """Return the close of the last record, or None when there is none."""
         if not history_records:
             return None
         return history_records[-1].get("Close")
 
     @staticmethod
     def _extract_info_metric(info: Optional[Dict[str, Any]], keys: Tuple[str, ...]) -> Optional[Any]:
-        """Best-effort extraction of the first available metric from ``info``.
-
-        Args:
-            info: The already-fetched yfinance ``info`` dict (may be
-                ``None``).
-            keys: Candidate key names to try, in priority order.
-
-        Returns:
-            The first non-``None`` value found under any of ``keys``, or
-            ``None`` if ``info`` is ``None``/empty or none of ``keys`` are
-            present. Never raises.
-        """
+        """Return the first value in ``info`` that is not None, or None."""
         if not info:
             return None
         for key in keys:
@@ -137,27 +86,11 @@ class StockService(BaseService):
         return None
 
     def execute(self, context: ServiceContext) -> ServiceResult:
-        """Fetch OHLCV history and company info for the requested ticker.
+        """Fetch history and info for ``ticker``, ``period`` and ``interval`` in the metadata.
 
-        Reads ``ticker``, ``period``, and ``interval`` from
-        ``context.metadata`` (falling back to ``"BBCA.JK"``, ``"6mo"``, and
-        ``"1d"`` respectively when absent).
-
-        This never raises for business-level failures (missing ticker, bad
-        data, network/SDK errors) -- all of those are reported via
-        ``ServiceResult.fail(...)`` instead, per ``BaseService``'s contract.
-
-        Args:
-            context: The request context to operate on.
-
-        Returns:
-            A successful ``ServiceResult`` with
-            ``data={"ticker", "history", "info", "harga", "per", "roe",
-            "dividend_yield"}`` on success, or a failed ``ServiceResult``
-            describing what went wrong. ``harga`` is derived from the
-            already-fetched history; ``per``/``roe``/``dividend_yield`` are
-            best-effort extractions from the already-fetched ``info`` and
-            are ``None`` when unavailable.
+        Missing keys use ``Core.request_defaults``. Never raises: every error becomes a
+        failed result. Missing company info is not an error: ``info``, ``per``, ``roe`` and
+        ``dividend_yield`` are None then. ``harga`` is the last close of the history.
         """
         started_at = time.monotonic()
         ticker_symbol = context.get_metadata(MetadataKeys.TICKER, DEFAULT_TICKER)
@@ -229,13 +162,5 @@ class StockService(BaseService):
         )
 
     def health_check(self) -> bool:
-        """Check whether this service can currently reach ``yfinance``.
-
-        Attempts a minimal history fetch for the default ticker. Never
-        raises: any failure (missing dependency, network error, empty
-        result) is caught, logged, and reported as ``False``.
-
-        Returns:
-            ``True`` if a small history fetch succeeded, ``False`` otherwise.
-        """
+        """Return whether a one-day history of the default ticker loads. Uses the network."""
         return self._stock_repository.health_check()

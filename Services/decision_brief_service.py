@@ -1,30 +1,8 @@
-"""``DecisionBriefService`` -- Phase B ("Decision Copilot").
+"""DecisionBriefService: a stored verdict on whether one symbol is actionable now.
 
-Produces and persists a ``DecisionBrief`` for one symbol: a read-only
-verdict on whether the symbol is actionable right now, and -- only
-when ``SUCCESS`` -- the real risk-managed plan behind that call.
-
-This service invents nothing. It reuses exactly three existing,
-LOCKED components:
-
-    * ``Database.models.RankingSnapshot`` (via ``SnapshotRepository``)
-      -- the canonical analysis result. This service never runs
-      ``RankingEngine``, never scans, never computes a recommendation.
-    * ``Business.decision_brief_policy.DecisionBriefPolicy`` -- decides,
-      from the snapshot alone, whether a plan may even be attempted.
-    * ``Services.risk_management_service.RiskManagementService`` -- the
-      one and only risk engine in this codebase. This service never
-      computes a stop, target, position size, or risk amount itself;
-      it only forwards optional, caller-supplied risk parameters into ``RiskManagementService.execute()`` and persists
-      its verbatim output.
-
-Every non-``SUCCESS`` status is a dead end by design: no plan is ever
-attached to a ``NO_TRADE``/``DATA_STALE``/``DATA_ERROR``/
-``INSUFFICIENT_DATA``/``ANALYSIS_FAILED``/``RISK_REJECTED``/
-``POLICY_BLOCKED`` brief. Generating a brief -- of any status -- never
-creates a paper order, a ``Trade``, or a ``Position``: this service
-holds no reference to ``PaperTradingEngine``/``OrderLifecycleService``/
-``ExecutionService`` and calls none of them.
+It reads the latest ranking snapshot, asks ``DecisionBriefPolicy`` whether a plan
+is allowed, and lets ``RiskManagementService`` compute stop, target and size.
+Only a ``SUCCESS`` brief carries a plan. A brief never creates an order.
 """
 
 from __future__ import annotations
@@ -42,7 +20,6 @@ from Services.metadata_keys import MetadataKeys
 from Services.risk_management_service import RiskManagementService
 from Services.service_context import ServiceContext
 
-#: Every valid Phase-B brief status.
 STATUS_SUCCESS = "SUCCESS"
 STATUS_NO_TRADE = "NO_TRADE"
 STATUS_DATA_STALE = "DATA_STALE"
@@ -68,17 +45,10 @@ ALL_STATUSES = frozenset(
 
 @dataclass(frozen=True)
 class RiskInputs:
-    """Caller-supplied risk parameters for a brief request.
+    """Risk settings the caller must supply; none of them has a default.
 
-    Every field must be a real, caller-supplied number -- this service
-    never defaults, guesses, or fabricates any of them (mirroring
-    ``DryRunOrderService``'s own convention: risk parameters are
-    optional and, when absent, the risk stage is skipped rather than
-    silently defaulted). ``entry_price`` is the real current price for
-    the symbol; ``stop_loss_percent``/``take_profit_percent``/
-    ``risk_per_trade_percent`` are the caller's own chosen risk
-    tolerances; ``account_balance`` is the real account balance the
-    position size should be sized against.
+    ``entry_price`` is the current price per share. The three percent fields are in
+    percent. ``account_balance`` is the balance used to size the position.
     """
 
     entry_price: float
@@ -89,14 +59,7 @@ class RiskInputs:
 
 
 class DecisionBriefService:
-    """Orchestrates one brief-generation request for one symbol.
-
-    Constructor injection only, mirroring every other service/engine
-    in this codebase: ``snapshot_repository`` (read the canonical
-    analysis result), ``decision_brief_policy`` (gate), ``risk_service``
-    (the one risk engine), ``brief_repository`` (persist the verdict).
-    Stateless beyond these collaborators -- safe to reuse across calls.
-    """
+    """Creates, stores and reads briefs."""
 
     def __init__(
         self,
@@ -116,30 +79,14 @@ class DecisionBriefService:
         *,
         risk_inputs: Optional[RiskInputs] = None,
     ) -> DecisionBrief:
-        """Generate, persist, and return a ``DecisionBrief`` for ``symbol``.
+        """Create, store and return a brief for ``symbol``.
 
-        Never raises for business-level failures (missing snapshot,
-        stale data, risk rejection, etc.) -- every such outcome is
-        represented as a persisted brief with the matching status,
-        exactly like every ``BaseService.execute()`` in this codebase
-        represents business failure via ``ServiceResult.fail`` rather
-        than an exception. Only genuinely unexpected errors
-        (repository/database failure) propagate, since those are
-        infrastructure failures this service has no business
-        swallowing.
+        A missing snapshot, stale data or a risk rejection is stored as a brief with that
+        status, not raised. Without ``risk_inputs`` an actionable snapshot becomes
+        ``POLICY_BLOCKED``, because prices and sizes are never guessed.
 
-        Args:
-            symbol: The symbol to brief. Case-insensitive; persisted
-                upper-cased, matching ``RankingSnapshot.symbol``/CLI
-                convention elsewhere (e.g. ``_latest_snapshot_for_symbol``).
-            risk_inputs: Real, caller-supplied risk parameters. If
-                ``None``, no attempt is made to price a plan and the
-                brief resolves to ``POLICY_BLOCKED`` when the snapshot
-                would otherwise be actionable -- this service never
-                invents these values itself.
-
-        Returns:
-            The persisted :class:`Database.models.DecisionBrief`.
+        Raises:
+            RepositoryError: If the database fails.
         """
         symbol = symbol.upper()
         generated_at = datetime.now(timezone.utc).isoformat()
@@ -156,9 +103,7 @@ class DecisionBriefService:
                 reason=gate.reason,
             )
 
-        # Gate passed: snapshot is fresh, status="success", and
-        # recommendation == "BUY". A plan may be attempted, but only
-        # with real, caller-supplied risk inputs.
+        # The snapshot is fresh, successful and a BUY. A plan still needs real risk inputs.
         assert snapshot is not None  # gate.blocked_status is None implies a snapshot exists
 
         if risk_inputs is None:
@@ -201,37 +146,11 @@ class DecisionBriefService:
         )
 
     def get_latest_brief(self, symbol: str) -> Optional[DecisionBrief]:
-        """Read-only retrieval of the most recently persisted
-        ``DecisionBrief`` for ``symbol``, or ``None`` if none exists.
-
-        Pure pass-through to
-        ``DecisionBriefRepository.get_latest_for_symbol`` -- never
-        regenerates, reprices, or recomputes anything, and never
-        writes a new row. Callers (e.g. the CLI's no-risk-argument
-        ``brief SYMBOL`` path) use this to display the last persisted
-        verdict verbatim instead of silently generating a new one.
-
-        Args:
-            symbol: Case-insensitive; matched upper-cased, exactly
-                like ``generate_brief``.
-
-        Returns:
-            The stored :class:`Database.models.DecisionBrief`, or
-            ``None`` if no brief has ever been persisted for this
-            symbol.
-
-        Raises:
-            RepositoryError: If the underlying statement fails.
-        """
+        """Return the last stored brief as it is, or None. Never creates a new one."""
         return self._brief_repository.get_latest_for_symbol(symbol.upper())
 
     def _latest_snapshot(self, symbol: str) -> Optional[RankingSnapshot]:
-        """Read-only lookup of the most recent scan's snapshot for
-        ``symbol``. Reuses ``SnapshotRepository.list_latest()`` exactly
-        as-is, filtered in this layer -- same pattern as ``main.py``'s
-        ``_latest_snapshot_for_symbol``, deliberately not reimplemented
-        as a new repository query.
-        """
+        """Return the snapshot of ``symbol`` from the most recent scan, or None."""
         for row in self._snapshot_repository.list_latest():
             if row.symbol.upper() == symbol:
                 return row
@@ -278,9 +197,7 @@ class DecisionBriefService:
         risk_reward_ratio: Optional[float] = None,
     ) -> DecisionBrief:
         if status != STATUS_SUCCESS:
-            # Hard invariant: only SUCCESS may carry a plan. Enforced
-            # here, once, regardless of which caller above forgot to
-            # scrub the fields -- never trust the caller alone.
+            # Only SUCCESS may carry a plan, whatever the caller passed.
             entry_price = None
             stop_loss_price = None
             take_profit_price = None

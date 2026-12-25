@@ -1,19 +1,6 @@
-"""MarketRegimePerformanceEngine -- ACTIVATION 7 (performance per
-market regime).
+"""MarketRegimePerformanceEngine: profit and loss statistics per market regime.
 
-Aggregates ``Position.realized_pnl`` per market-regime label, over a
-list of already-resolved closed-episode outcomes -- field-for-field
-mirror of ``Business.strategy_performance_engine.
-StrategyPerformanceEngine``, just grouped by regime instead of
-strategy. No new formula: the win/loss/breakeven/gross/net/average
-computation is byte-for-byte the same shape already established for
-performance-per-strategy.
-
-Never reads ``Position``, ``Trade``, ``Order``, any repository, or the
-database -- every input is already resolved by the caller (see
-``Business.market_regime_attribution_service.
-MarketRegimeAttributionService``, the sole production caller, which is
-also the one place the ``regime`` label itself is derived).
+The same calculation as ``StrategyPerformanceEngine``, grouped by regime.
 """
 
 from __future__ import annotations
@@ -24,18 +11,9 @@ from typing import Dict, List
 
 @dataclass
 class EpisodeRegimeOutcome:
-    """One closed position episode's market-regime label and P/L.
+    """One closed position episode.
 
-    Attributes:
-        regime: ``"trending"``, ``"ranging"``, ``"volatile"``, or
-            ``"insufficient_data"`` -- already resolved by the
-            caller. ``"insufficient_data"`` is a real, honest label
-            (not a fabricated regime) meaning real OHLCV history was
-            not available/sufficient to classify this episode's
-            opening moment -- it is counted and reported like any
-            other group, never silently dropped.
-        realized_pnl: The closed episode's ``Position.realized_pnl``,
-            verbatim -- already resolved by the caller.
+    ``regime`` is ``trending``, ``ranging``, ``volatile`` or ``insufficient_data``.
     """
 
     regime: str
@@ -44,12 +22,8 @@ class EpisodeRegimeOutcome:
 
 @dataclass
 class MarketRegimePerformanceStatistics:
-    """Performance statistics for one ``regime`` label, aggregated
-    over every closed episode carrying that label.
-
-    Mirrors ``Business.strategy_performance_engine.
-    StrategyPerformanceStatistics`` field-for-field (with ``regime``
-    replacing ``strategy``) -- no additional metric beyond that.
+    """Statistics of all closed episodes of one regime. ``gross_loss`` and ``average_loss`` are
+    positive numbers.
     """
 
     regime: str
@@ -65,45 +39,15 @@ class MarketRegimePerformanceStatistics:
 
 
 class MarketRegimePerformanceEngine:
-    """Computes one :class:`MarketRegimePerformanceStatistics` per
-    distinct ``regime`` label from a ``List[EpisodeRegimeOutcome]``.
-
-    Pure business object -- no dependency, no repository, no
-    database. Performs no sorting/filtering/grouping across accounts
-    or symbols -- a single plain loop over the list as given, grouped
-    only by the already-resolved ``regime`` label each outcome
-    carries. Structurally identical to
-    ``Business.strategy_performance_engine.StrategyPerformanceEngine.
-    calculate`` -- kept as a separate, small class rather than a
-    shared/generic base, mirroring this codebase's existing
-    convention of small, explicit, mirrored engines over premature
-    abstraction (see e.g. ``PositionPerformanceEngine``/
-    ``StrategyPerformanceEngine`` themselves).
-    """
+    """Groups outcomes by regime. Reads no database."""
 
     def __init__(self) -> None:
-        """No dependency of any kind."""
+        """Nothing to set up."""
 
     def calculate(
         self, outcomes: List[EpisodeRegimeOutcome]
     ) -> Dict[str, MarketRegimePerformanceStatistics]:
-        """Aggregate ``outcomes`` into one
-        :class:`MarketRegimePerformanceStatistics` per distinct
-        ``regime`` label.
-
-        Does not mutate ``outcomes`` or any element within it.
-
-        Args:
-            outcomes: One :class:`EpisodeRegimeOutcome` per closed
-                position episode, in the order given -- this method
-                performs no sorting/filtering.
-
-        Returns:
-            A ``dict`` mapping every distinct ``regime`` label
-            observed in ``outcomes`` to its
-            :class:`MarketRegimePerformanceStatistics`. Empty ``dict``
-            for an empty ``outcomes`` list.
-        """
+        """Return the statistics per regime found in ``outcomes``."""
         grouped: Dict[str, List[float]] = {}
         for outcome in outcomes:
             grouped.setdefault(outcome.regime, []).append(outcome.realized_pnl)

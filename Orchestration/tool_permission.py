@@ -1,10 +1,6 @@
-"""Permission vocabulary for Activation 12 tool capabilities.
+"""The permissions a Tool can declare in its ``permission`` attribute.
 
-This module defines only the four permission classes required by the
-Activation 12 roadmap.  It does not execute tools, grant live access,
-perform authentication, or bypass any existing financial/risk state
-machine.  A later integration step may enforce these declarations at the
-ToolResolver/Executor boundary.
+``Orchestration.tool_permission_enforcer`` checks them before a Tool runs.
 """
 
 from __future__ import annotations
@@ -15,11 +11,11 @@ from Core.exceptions import AgentError
 
 
 class ToolPermissionError(AgentError):
-    """Raised when an invalid tool permission value is requested."""
+    """Raised when a value is not one of the known permissions."""
 
 
 class ToolPermission(str, Enum):
-    """The four permission classes required by Activation 12."""
+    """What a Tool may touch. Everything except read-only needs a ``PermissionContext``."""
 
     READ_ONLY = "read-only"
     PAPER_EXECUTION = "paper execution"
@@ -28,7 +24,7 @@ class ToolPermission(str, Enum):
 
     @classmethod
     def from_value(cls, value: str) -> "ToolPermission":
-        """Normalize a permission string to the canonical enum member."""
+        """Accept a member or its text value. Case and outer spaces do not matter."""
         if isinstance(value, cls):
             return value
         if not isinstance(value, str):

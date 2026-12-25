@@ -1,95 +1,9 @@
-"""``SustainedUseReviewService`` -- Phase H Task 2 ("Sustained-Use
+"""SustainedUseReviewService: collects the evidence of one observation window.
 
-Evidence Review", evidence-collection/review layer only).
-
-Reads the currently ACTIVE (or an explicitly selected) ``ObservationWindow``
-and assembles real operating evidence from persisted AIOS records for a
-human to eventually read and decide whether to continue, simplify, or
-separately authorize a future market/broker investigation. This service
-makes NO such decision itself -- it only collects and organizes evidence
-that already exists in the database.
-
-This service invents nothing. Every field on :class:`SustainedUseReviewResult`
-is either:
-
-    * a plain count/tuple derived directly from real, already-persisted
-      rows (with the underlying dataclass -- ``SchedulerJobRun``,
-      ``AuditEvent``, ``TelegramCommandAudit``, ``DecisionBrief``,
-      ``JournalEntry``, ``PortfolioSnapshot`` -- preserved verbatim so
-      every item is traceable back to its own source id/timestamp), or
-    * the verbatim output of an already-existing, LOCKED business
-      component this service reuses read-only
-      (``Services.paper_review_service.PaperReviewService``,
-      ``Business.reconciliation_engine.ReconciliationEngine``), or
-    * one of the explicit evidence-status sentinels below, when a
-      dimension genuinely cannot be derived from what is currently
-      wired/persisted -- never a fabricated number.
-
-Evidence-status vocabulary (per dimension, see ``Database.models``-style
-"never fabricate, always disclose" convention already established by
-``Services.paper_review_service``):
-
-    * :data:`STATUS_AVAILABLE` -- real evidence was found and returned.
-    * :data:`STATUS_NOT_AVAILABLE` -- the collaborator needed to
-      compute this dimension was never supplied to this service (e.g.
-      no ``reconciliation_engine`` was injected, or no ``account_id``
-      was supplied for an account-scoped dimension).
-    * :data:`STATUS_INSUFFICIENT_DATA` -- the collaborator *was*
-      supplied, but no real, persisted records exist in the window to
-      compute this dimension from yet.
-    * :data:`STATUS_EXTERNAL_BLOCKED` -- this dimension is explicitly,
-      permanently out of this task's scope (a future
-      market/broker investigation), never attempted here by design.
-
-Reused, LOCKED, read-only collaborators (this service never writes to
-any of them):
-
-    * ``Repository.persistence.observation_window_repository.
-      ObservationWindowRepository`` -- the window being reviewed.
-    * ``Repository.persistence.scheduler_state_repository.
-      SchedulerStateRepository`` -- availability/operations evidence.
-    * ``Repository.persistence.audit_event_repository.
-      AuditEventRepository`` -- freshness degradation/recovery and
-      notification SEND/SUPPRESS/FAILED evidence.
-    * ``Repository.persistence.notification_dedup_repository.
-      NotificationDedupRepository`` (optional) -- current per-alert-type
-      dedup state (NOT window-scoped -- see
-      :class:`AlertUsefulnessEvidence`).
-    * ``Repository.persistence.telegram_command_audit_repository.
-      TelegramCommandAuditRepository`` (optional) -- command/alert
-      audit evidence.
-    * ``Repository.persistence.decision_brief_repository.
-      DecisionBriefRepository`` / ``Repository.persistence.
-      journal_repository.JournalRepository`` (optional) -- plan/journal
-      evidence.
-    * ``Services.paper_review_service.PaperReviewService`` (optional,
-      requires ``account_id``) -- approved-paper/linked-order/
-      linked-trade counts, adherence summary, strategy breakdown, and
-      market-regime breakdown, all verbatim, never recomputed here.
-    * ``Business.reconciliation_engine.ReconciliationEngine``
-      (optional, requires ``account_id``) -- paper reconciliation
-      evidence, verbatim.
-    * ``Repository.persistence.portfolio_snapshot_repository.
-      PortfolioSnapshotRepository`` (optional, requires ``account_id``)
-      -- FRESH/STALE/UNAVAILABLE valuation and drawdown evidence, verbatim.
-
-READ-ONLY GUARANTEE: every method on this class is built exclusively
-from ``.get_*``/``.list_*`` repository calls and read-only service
-calls (``PaperReviewService.review``,
-``ReconciliationEngine.reconcile_account``). This service never calls
-``.create``/``.update``/``.record``/``.close``/``submit_order`` or any
-other write method on any collaborator, never sends a Telegram
-message, never submits a paper order, and never touches a broker/live
-execution path. Restart-safe by construction: every read goes through
-a repository freshly queried on each call -- nothing is cached across
-calls or across a process restart.
-
-Window-bound filtering: ``start_at``/``end_at`` are local times in
-``window.timezone``; ``_utc_bounds`` converts them once, because every stored
-timestamp is UTC. Both ends are inclusive.
-``SchedulerJobRun.trading_date`` (a bare ``YYYY-MM-DD`` date) is
-compared against the first 10 characters of ``start_at``/``end_at``
-for the same reason.
+It reads scheduler runs, audit events, briefs, journal entries and snapshots, and
+writes nothing. It makes no recommendation; the decision is for a human.
+The window has local times in ``window.timezone`` and stored timestamps are UTC, so
+``_utc_bounds`` converts first. Both ends of the window are inclusive.
 """
 
 from __future__ import annotations
@@ -124,23 +38,15 @@ from Repository.persistence.telegram_command_audit_repository import (
 )
 from Services.paper_review_service import PaperReviewService
 
-#: Real evidence was found and returned for this dimension.
 STATUS_AVAILABLE = "AVAILABLE"
-#: The collaborator needed to compute this dimension was never
-#: supplied to this service (or a required scoping value, such as
-#: ``account_id``, was never supplied).
+#: The source, or the ``account_id`` it needs, was not given to the service.
 STATUS_NOT_AVAILABLE = "NOT_AVAILABLE"
-#: The collaborator *was* supplied, but no real, persisted records
-#: exist in the window to compute this dimension from yet.
+#: The source exists, but has no rows in this window.
 STATUS_INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
-#: This dimension is explicitly, permanently out of scope for this
-#: task -- a future, separately-authorized market/broker investigation
-#: -- never attempted by this service by design.
+#: Outside this program: an investigation of a real broker or market.
 STATUS_EXTERNAL_BLOCKED = "EXTERNAL_BLOCKED"
 
-#: Overall result summary values -- descriptive only, never a
-#: continue/simplify/authorize recommendation (that decision is
-#: explicitly reserved for a human, outside this task's scope).
+#: A summary of the sections, not a recommendation.
 OVERALL_COMPLETE_EVIDENCE = "COMPLETE_EVIDENCE"
 OVERALL_PARTIAL_EVIDENCE = "PARTIAL_EVIDENCE"
 
@@ -154,21 +60,12 @@ _EVENT_NOTIFICATION_FAILED = "notification_failed"
 _EVENT_FRESHNESS_DEGRADED = "freshness_degraded"
 _EVENT_FRESHNESS_RECOVERED = "freshness_recovered"
 
-#: The exact, LOCKED human-readable ``DedupDecision.reason`` text
-#: fragments ``Business.notification_dedup_policy.NotificationDedupPolicy``
-#: already writes (verbatim, unmodified) -- used only to classify an
-#: already-real, already-persisted ``notification_suppressed`` audit
-#: event's ``payload["reason"]`` back into the SUPPRESS_NO_CHANGE /
-#: SUPPRESS_RATE_LIMITED vocabulary the roadmap asks for. This is a
-#: deterministic read of real persisted text, not an invented metric:
-#: if the text does not match either known fragment, the event is
-#: counted under ``other_suppressed_count`` rather than guessed.
+#: Parts of the reason text written by ``NotificationDedupPolicy``, in lower case. If
+#: that text changes, suppressed alerts are counted as "other".
 _REASON_FRAGMENT_NO_CHANGE = "signature unchanged"
 _REASON_FRAGMENT_RATE_LIMITED = "rate limit"
 
-#: Real ``PortfolioSnapshot.valuation_status`` values already written
-#: by Phase G Task 3 -- reused verbatim, never redefined here (mirrors
-#: ``Services.paper_review_service``).
+#: ``PortfolioSnapshot.valuation_status`` values.
 _VALUATION_FRESH = "FRESH"
 _VALUATION_STALE = "STALE"
 
@@ -185,7 +82,9 @@ KNOWN_LIMITATIONS: Tuple[str, ...] = (
 
 def _utc_bounds(window: ObservationWindow) -> Tuple[str, str]:
     """The window as UTC strings, comparable with the stored UTC timestamps.
-    An operator types local times ("2026-08-24T00:00:00", Asia/Jakarta)."""
+
+    An operator types local times ("2026-08-24T00:00:00", Asia/Jakarta).
+    """
 
     def utc(value: str) -> str:
         moment = datetime.fromisoformat(value)
@@ -198,9 +97,7 @@ def _utc_bounds(window: ObservationWindow) -> Tuple[str, str]:
 
 @dataclass(frozen=True)
 class WindowMetadata:
-    """The exact, operator-selected window this review evidence is
-    scoped to -- copied verbatim from the real, persisted
-    ``ObservationWindow`` row, never inferred or recomputed."""
+    """The reviewed window, with the times as the operator typed them."""
 
     window_id: int
     start_at: str
@@ -211,9 +108,7 @@ class WindowMetadata:
 
 @dataclass(frozen=True)
 class AvailabilityEvidence:
-    """Section 2 -- availability/operations, sourced verbatim from
-    ``SchedulerStateRepository.list_all()`` filtered to this window's
-    trading-date range."""
+    """Scheduler runs whose IDX trading date falls inside the window."""
 
     status: str
     scheduled_job_count: int
@@ -225,11 +120,11 @@ class AvailabilityEvidence:
 
 @dataclass(frozen=True)
 class DataFreshnessEvidence:
-    """Section 3 -- data freshness. ``freshness_degraded_events``/
-    ``freshness_recovered_events`` are always real (``AuditEventRepository``
-    is a required collaborator); the FRESH/STALE/UNAVAILABLE snapshot
-    counts require an optional ``PortfolioSnapshotRepository`` PLUS a
-    real ``account_id`` -- see ``valuation_snapshot_status``."""
+    """Freshness events, and snapshot counts by valuation status.
+
+    The counts need a snapshot repository and an ``account_id``;
+    ``valuation_snapshot_status`` tells whether they were available.
+    """
 
     status: str
     valuation_snapshot_status: str
@@ -242,12 +137,10 @@ class DataFreshnessEvidence:
 
 @dataclass(frozen=True)
 class AlertUsefulnessEvidence:
-    """Section 4 -- alert usefulness, sourced from
-    ``AuditEventRepository`` (window-scoped) plus optional
-    ``TelegramCommandAuditRepository`` (window-scoped) and
-    ``NotificationDedupRepository`` (current per-alert-type state,
-    NOT window-scoped -- mirrors ``HealthAuditService.dedup_states``,
-    included for context only)."""
+    """Alerts that were sent, suppressed or failed, and Telegram commands received.
+
+    ``dedup_states`` is the current state, not the state inside the window.
+    """
 
     status: str
     sent_count: int
@@ -264,13 +157,11 @@ class AlertUsefulnessEvidence:
 
 @dataclass(frozen=True)
 class PlanJournalAdherenceEvidence:
-    """Section 5 -- plan/journal adherence. ``briefs_in_window``/
-    ``journal_entries_in_window`` are always real when their
-    respective optional repositories are supplied. ``approved_paper_count``/
-    ``linked_order_count``/``linked_trade_count``/``adherence_summary``
-    are the verbatim output of ``PaperReviewService.review`` -- never
-    recomputed here -- and are ``None`` when that service (or an
-    ``account_id``) was not supplied."""
+    """Briefs and journal entries of the window.
+
+    The paper counts and ``adherence_summary`` come from ``PaperReviewService`` and are
+    None without that service or an ``account_id``.
+    """
 
     status: str
     briefs_in_window: Tuple[DecisionBrief, ...] = field(default_factory=tuple)
@@ -288,12 +179,10 @@ class PlanJournalAdherenceEvidence:
 
 @dataclass(frozen=True)
 class PaperReconciliationEvidence:
-    """Section 6 -- paper reconciliation. Verbatim output of
-    ``ReconciliationEngine.reconcile_account`` -- never recomputed
-    here. Requires both a ``reconciliation_engine`` and an
-    ``account_id``; ``starting_cash`` is passed through unchanged and,
-    if omitted, ``ReconciliationEngine`` itself reports the
-    Trade<->Cash invariant under ``not_verifiable`` (never fabricated)."""
+    """Result of ``ReconciliationEngine`` for the whole account, not only the window.
+
+    Without a starting cash value the cash check is listed in ``not_verifiable``.
+    """
 
     status: str
     account_id: Optional[str] = None
@@ -304,10 +193,7 @@ class PaperReconciliationEvidence:
 
 @dataclass(frozen=True)
 class DrawdownProcessEvidence:
-    """Section 7 -- drawdown/process metrics. Sourced verbatim from
-    already-persisted ``PortfolioSnapshot`` rows whose
-    own ``[start_timestamp, end_timestamp]`` period is fully contained
-    within this observation window -- no formula is recomputed here."""
+    """Portfolio snapshots of the account taken inside the window."""
 
     status: str
     account_id: Optional[str] = None
@@ -316,10 +202,7 @@ class DrawdownProcessEvidence:
 
 @dataclass(frozen=True)
 class StrategyRegimeEvidence:
-    """Section 8 -- strategy/regime breakdown. Verbatim pass-through of
-    ``PaperReviewService.review().strategy_breakdown`` /
-    ``.market_regime_breakdown`` -- see ``KNOWN_LIMITATIONS`` for why
-    these reflect account-wide history rather than this window alone."""
+    """Results per strategy and market regime, over the whole account history."""
 
     status: str
     account_id: Optional[str] = None
@@ -329,10 +212,7 @@ class StrategyRegimeEvidence:
 
 @dataclass(frozen=True)
 class EvidenceLimitation:
-    """One explicit, named gap in this review's evidence -- the
-    roadmap's required AVAILABLE/NOT_AVAILABLE/INSUFFICIENT_DATA/
-    EXTERNAL_BLOCKED distinction, itemized per dimension rather than
-    left implicit."""
+    """One named gap in the evidence."""
 
     dimension: str
     status: str
@@ -341,12 +221,7 @@ class EvidenceLimitation:
 
 @dataclass(frozen=True)
 class SustainedUseReviewResult:
-    """Typed, frozen Phase H Task 2 sustained-use evidence review.
-
-    This is evidence only -- it contains no continue/simplify/authorize
-    recommendation. That deliberate human decision is explicitly out of
-    scope for this task (see module docstring and the Phase H roadmap).
-    """
+    """All evidence of one window, without a recommendation."""
 
     window: WindowMetadata
     generated_at: str
@@ -362,19 +237,10 @@ class SustainedUseReviewResult:
 
 
 class SustainedUseReviewService:
-    """Builds one :class:`SustainedUseReviewResult` from real,
-    already-persisted AIOS records for one ``ObservationWindow``.
+    """Builds a ``SustainedUseReviewResult`` from stored rows.
 
-    Constructor injection only, mirroring ``PaperReviewService``: every
-    repository/service collaborator is supplied by the caller, never
-    constructed here. Only ``observation_window_repository``/
-    ``scheduler_state_repository``/``audit_event_repository`` are
-    required -- every other collaborator is ``Optional``, so a caller
-    that has not wired up every downstream component yet still gets a
-    complete, honest result (with explicit ``STATUS_NOT_AVAILABLE``
-    dimensions) rather than an exception. Stateless beyond these
-    collaborators -- safe to reuse across calls, restart-safe since
-    nothing is cached.
+    Only the first three repositories are required. A section without its source is
+    reported as ``NOT_AVAILABLE``.
     """
 
     def __init__(
@@ -401,8 +267,6 @@ class SustainedUseReviewService:
         self._reconciliation_engine = reconciliation_engine
         self._portfolio_snapshot_repository = portfolio_snapshot_repository
 
-    # -- public API --------------------------------------------------
-
     def generate_review(
         self,
         *,
@@ -410,35 +274,17 @@ class SustainedUseReviewService:
         account_id: Optional[str] = None,
         starting_cash: Optional[float] = None,
     ) -> SustainedUseReviewResult:
-        """Build one evidence review for a real observation window.
-
-        Purely observational: no repository or service is ever written
-        to by this method.
+        """Collect the evidence of one window.
 
         Args:
-            window_id: The window to review. When omitted, the single
-                currently ``ACTIVE`` window is used -- never inferred
-                or selected automatically beyond that one explicit
-                rule (mirrors ``ObservationWindowService.get_current``).
-            account_id: Optional real account to scope every
-                account-level dimension to (plan/journal adherence's
-                paper-review portion, paper reconciliation, drawdown,
-                strategy/regime). When omitted, those dimensions are
-                honestly reported ``STATUS_NOT_AVAILABLE`` rather than
-                guessed from an arbitrary account.
-            starting_cash: Passed through unchanged to
-                ``ReconciliationEngine.reconcile_account`` when both a
-                ``reconciliation_engine`` and ``account_id`` are
-                available. See ``PaperReconciliationEvidence``.
-
-        Returns:
-            A fully-populated, frozen :class:`SustainedUseReviewResult`.
+            window_id: Defaults to the active window.
+            account_id: Needed for the reconciliation, drawdown, strategy and paper review
+                sections. Without it they are ``NOT_AVAILABLE``.
+            starting_cash: Passed to the reconciliation of cash and trades.
 
         Raises:
-            ValidationError: If ``window_id`` was supplied but no such
-                window exists, or if ``window_id`` was omitted and no
-                window is currently ``ACTIVE``.
-            RepositoryError: If any underlying repository call fails.
+            ValidationError: If the window does not exist or no window is active.
+            RepositoryError: If the database fails.
         """
         window = self._resolve_window(window_id)
 
@@ -490,8 +336,6 @@ class SustainedUseReviewService:
             overall_evidence_status=overall_status,
         )
 
-    # -- window resolution ---------------------------------------------
-
     def _resolve_window(self, window_id: Optional[int]) -> ObservationWindow:
         if window_id is not None:
             window = self._window_repository.get_by_id(window_id)
@@ -511,8 +355,6 @@ class SustainedUseReviewService:
             )
         return window
 
-    # -- filtering helpers -----------------------------------------------
-
     @staticmethod
     def _in_window(timestamp: Optional[str], window: ObservationWindow) -> bool:
         if timestamp is None:
@@ -525,8 +367,6 @@ class SustainedUseReviewService:
         start_date = window.start_at[:10]
         end_date = window.end_at[:10]
         return start_date <= trading_date <= end_date
-
-    # -- section 2: availability -----------------------------------------
 
     def _availability(self, window: ObservationWindow) -> AvailabilityEvidence:
         all_runs = self._scheduler_state_repository.list_all()
@@ -541,8 +381,6 @@ class SustainedUseReviewService:
             running_count=sum(1 for r in runs if r.status == _SCHEDULER_STATUS_RUNNING),
             job_runs=tuple(runs),
         )
-
-    # -- section 3: data freshness ----------------------------------------
 
     def _events_in_window(
         self, window: ObservationWindow, event_types: frozenset
@@ -590,15 +428,8 @@ class SustainedUseReviewService:
             freshness_recovered_events=recovered,
         )
 
-    # -- section 4: alert usefulness ---------------------------------------
-
     @staticmethod
     def _classify_suppression(event: AuditEvent) -> str:
-        """Classify a real, persisted ``notification_suppressed`` event
-        back into SUPPRESS_NO_CHANGE / SUPPRESS_RATE_LIMITED / "OTHER"
-        by matching its own ``payload["reason"]`` text against the
-        exact, LOCKED fragments ``NotificationDedupPolicy`` writes. See
-        the ``_REASON_FRAGMENT_*`` module constants."""
         if not event.payload:
             return "OTHER"
         try:
@@ -664,16 +495,12 @@ class SustainedUseReviewService:
             dedup_states=dedup_states,
         )
 
-    # -- paper review (shared by sections 5 & 8) --------------------------
-
     def _maybe_paper_review(self, window: ObservationWindow, account_id: Optional[str]):
         if self._paper_review_service is None or account_id is None:
             return None
         return self._paper_review_service.review(
             account_id, since=_utc_bounds(window)[0], until=_utc_bounds(window)[1]
         )
-
-    # -- section 5: plan/journal adherence ---------------------------------
 
     def _plan_journal_adherence(
         self, window: ObservationWindow, paper_review
@@ -732,8 +559,6 @@ class SustainedUseReviewService:
             adherence_summary=dict(paper_review.adherence_summary),
         )
 
-    # -- section 6: paper reconciliation -----------------------------------
-
     def _paper_reconciliation(
         self, account_id: Optional[str], starting_cash: Optional[float]
     ) -> PaperReconciliationEvidence:
@@ -751,8 +576,6 @@ class SustainedUseReviewService:
             not_verifiable=tuple(result.not_verifiable),
         )
 
-    # -- section 7: drawdown/process metrics --------------------------------
-
     def _drawdown_process(
         self, window: ObservationWindow, account_id: Optional[str]
     ) -> DrawdownProcessEvidence:
@@ -768,8 +591,6 @@ class SustainedUseReviewService:
             status=status, account_id=account_id, records=tuple(in_window)
         )
 
-    # -- section 8: strategy/regime ------------------------------------------
-
     def _strategy_regime(self, account_id: Optional[str], paper_review) -> StrategyRegimeEvidence:
         if paper_review is None:
             return StrategyRegimeEvidence(status=STATUS_NOT_AVAILABLE, account_id=account_id)
@@ -780,8 +601,6 @@ class SustainedUseReviewService:
             strategy_breakdown=paper_review.strategy_breakdown,
             market_regime_breakdown=paper_review.market_regime_breakdown,
         )
-
-    # -- section 9: known limitations ----------------------------------------
 
     def _build_limitations(
         self, sections: Tuple[Tuple[str, str], ...]

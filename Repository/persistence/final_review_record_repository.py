@@ -1,20 +1,7 @@
-"""``FinalReviewRecordRepository`` -- Phase H Task 4 ("Operator
-Feedback + Final Review Record").
+"""The final review of an observation window, one row per window (unique index).
 
-PERSISTENCE ONLY, mirroring ``ObservationWindowRepository``: stores and
-retrieves exactly what ``Services.sustained_use_final_review_service.
-SustainedUseFinalReviewService`` supplies. Never decides what evidence
-status a window has, never selects which feedback to link, never picks
-a human decision -- those are the service's job, one layer up. This
-repository only records what the service already assembled/was told.
-
-Exactly one row per ``observation_window_id`` (a unique index enforces
-this at the database level, mirroring ``risk_limits``'s single-row
-convention rather than an append-only history), updated in place by
-``update_evidence``/``record_decision``. Restart-safe: a saved row
-survives a fresh repository instance over the same on-disk database
-file, exactly like every other persistence repository in this
-codebase.
+``SustainedUseFinalReviewService`` checks the values. The evidence and the human decision have
+separate updates, so new evidence never changes a decision.
 """
 
 from __future__ import annotations
@@ -24,23 +11,12 @@ from typing import List, Optional
 from Database.models import FinalReviewRecord
 from Repository.persistence.base_persistence_repository import BasePersistenceRepository
 
-#: The one human_decision value a freshly created row may ever start
-#: at. Every other value is only ever reached through an explicit,
-#: caller-supplied ``record_decision`` call -- never inferred here or
-#: in the service layer.
+#: Every review starts here. Only ``record_decision`` changes it.
 DECISION_PENDING: str = "PENDING"
 
 
 class FinalReviewRecordRepository(BasePersistenceRepository):
-    """Persists and retrieves ``final_review_records`` rows."""
-
     def get_by_window(self, observation_window_id: int) -> Optional[FinalReviewRecord]:
-        """Return the single row for ``observation_window_id``, or
-        ``None`` if no final review has ever been created for it.
-
-        Raises:
-            RepositoryError: If the underlying statement fails.
-        """
         result = self._execute(
             "SELECT * FROM final_review_records WHERE observation_window_id = ?",
             (observation_window_id,),
@@ -48,11 +24,6 @@ class FinalReviewRecordRepository(BasePersistenceRepository):
         return self._row_to_record(result.rows[0]) if result.rows else None
 
     def get_by_id(self, review_id: int) -> Optional[FinalReviewRecord]:
-        """Return the exact row for ``review_id``, or ``None``.
-
-        Raises:
-            RepositoryError: If the underlying statement fails.
-        """
         result = self._execute(
             "SELECT * FROM final_review_records WHERE review_id = ?",
             (review_id,),
@@ -69,34 +40,8 @@ class FinalReviewRecordRepository(BasePersistenceRepository):
         operator_feedback_ids: str,
         created_at: str,
     ) -> FinalReviewRecord:
-        """Insert a new final review row with ``human_decision="PENDING"``.
-
-        Does not check whether a row already exists for
-        ``observation_window_id`` -- that gate belongs to
-        ``SustainedUseFinalReviewService``, which calls
-        :meth:`get_by_window` first and calls :meth:`update_evidence`
-        instead when one already exists.
-
-        Args:
-            observation_window_id: The window this review concerns.
-            reviewed_at: ISO-8601 UTC timestamp evidence was last
-                assembled, caller-supplied.
-            evidence_status: Verbatim
-                ``SustainedUseReviewResult.overall_evidence_status``.
-            known_limitations: JSON-encoded list of known-limitation
-                strings, verbatim.
-            operator_feedback_ids: JSON-encoded list of linked
-                ``OperatorFeedback.feedback_id`` values, verbatim.
-            created_at: ISO-8601 UTC timestamp of this call.
-
-        Returns:
-            The newly persisted :class:`Database.models.FinalReviewRecord`.
-
-        Raises:
-            RepositoryError: If the underlying statement fails (including
-                a unique-constraint violation if a row already exists
-                for this window).
-        """
+        """``known_limitations`` and ``operator_feedback_ids`` are JSON lists, the times are
+        ISO-8601 UTC. Raises ``RepositoryError`` when the window already has a review."""
         result = self._execute(
             """
             INSERT INTO final_review_records
@@ -142,21 +87,7 @@ class FinalReviewRecordRepository(BasePersistenceRepository):
         operator_feedback_ids: str,
         updated_at: str,
     ) -> Optional[FinalReviewRecord]:
-        """Refresh the evidence-derived columns of an existing row in
-        place, preserving ``human_decision``/``decision_note``/
-        ``decided_at``/``decided_by``/``created_at`` unchanged.
-
-        Never touches ``human_decision`` -- refreshing evidence (e.g.
-        after more operating records accrue) never advances or resets
-        a decision; that only ever happens via :meth:`record_decision`.
-
-        Returns:
-            The updated :class:`Database.models.FinalReviewRecord`, or
-            ``None`` if no row exists for ``observation_window_id``.
-
-        Raises:
-            RepositoryError: If the underlying statement fails.
-        """
+        """Replace the evidence and keep the decision. ``None`` when the window has no review."""
         existing = self.get_by_window(observation_window_id)
         if existing is None:
             return None
@@ -188,21 +119,7 @@ class FinalReviewRecordRepository(BasePersistenceRepository):
         decided_by: Optional[str],
         updated_at: str,
     ) -> Optional[FinalReviewRecord]:
-        """Set the explicit human decision on an existing row in place,
-        preserving every evidence-derived column unchanged.
-
-        Does not validate ``human_decision`` against the allowed
-        vocabulary or check evidence sufficiency -- both belong to
-        ``SustainedUseFinalReviewService.record_decision``, one layer
-        up. This repository only ever writes exactly what it is told.
-
-        Returns:
-            The updated :class:`Database.models.FinalReviewRecord`, or
-            ``None`` if no row exists for ``observation_window_id``.
-
-        Raises:
-            RepositoryError: If the underlying statement fails.
-        """
+        """Store the decision and keep the evidence. ``None`` when the window has no review."""
         existing = self.get_by_window(observation_window_id)
         if existing is None:
             return None
@@ -225,12 +142,6 @@ class FinalReviewRecordRepository(BasePersistenceRepository):
         return self.get_by_window(observation_window_id)
 
     def list_all(self) -> List[FinalReviewRecord]:
-        """Return every final review row ever created, ordered by
-        ``review_id`` ascending.
-
-        Raises:
-            RepositoryError: If the underlying statement fails.
-        """
         result = self._execute("SELECT * FROM final_review_records ORDER BY review_id ASC")
         return [self._row_to_record(row) for row in result.rows]
 

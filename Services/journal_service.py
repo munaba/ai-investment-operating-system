@@ -1,28 +1,7 @@
-"""``JournalService`` -- Phase C ("Personal Risk Ledger + Decision
-Journal").
+"""JournalService: the user's own TAKE, SKIP or WAIT decision on a stored brief.
 
-Records a person's own TAKE/SKIP/WAIT call against an existing
-``DecisionBrief``, enforcing their persisted ``RiskLimits`` on every
-TAKE via ``Business.risk_ledger_policy.RiskLedgerPolicy``, and lets
-them later attach optional, manually-supplied execution/close
-information to an ACCEPTED TAKE.
-
-This service invents nothing. It reuses exactly these existing,
-LOCKED components:
-
-    * ``Repository.persistence.decision_brief_repository.
-      DecisionBriefRepository`` -- read-only lookup of the
-      ``DecisionBrief`` a decision is linked to. This service never
-      generates or reprices a brief.
-    * ``Business.risk_ledger_policy.RiskLedgerPolicy`` -- the one and
-      only personal-risk-limit enforcement in this codebase. This
-      service never recomputes a stop, target, position size, or risk
-      amount itself.
-
-Recording a journal decision -- of any kind, including an ACCEPTED
-TAKE -- never creates a paper order, a ``Trade``, or a ``Position``:
-this service holds no reference to ``PaperTradingEngine``/
-``OrderLifecycleService``/``ExecutionService`` and calls none of them.
+A TAKE is checked against the user's risk limits. An accepted TAKE can later get
+an outcome, entered by hand. The journal never creates an order or a position.
 """
 
 from __future__ import annotations
@@ -43,27 +22,16 @@ from Repository.persistence.decision_brief_repository import DecisionBriefReposi
 from Repository.persistence.journal_repository import JournalRepository
 from Repository.persistence.risk_limits_repository import RiskLimitsRepository
 
-#: Every valid Phase-C journal decision.
 DECISION_TAKE = "TAKE"
 DECISION_SKIP = "SKIP"
 DECISION_WAIT = "WAIT"
 VALID_DECISIONS = frozenset({DECISION_TAKE, DECISION_SKIP, DECISION_WAIT})
 
-#: Every valid Phase-C outcome status.
 VALID_OUTCOME_STATUSES = frozenset({"OPEN", "CLOSED_WIN", "CLOSED_LOSS", "CLOSED_BREAKEVEN"})
 
 
 class JournalService:
-    """Orchestrates one decision-recording or one outcome-recording
-    request.
-
-    Constructor injection only, mirroring ``DecisionBriefService``:
-    ``brief_repository`` (read-only lookup of the linked brief),
-    ``risk_limits_repository`` (read-only lookup of the person's
-    limits), ``journal_repository`` (persist decisions/outcomes),
-    ``risk_ledger_policy`` (the one risk-ledger gate). Stateless beyond
-    these collaborators -- safe to reuse across calls.
-    """
+    """Records decisions and outcomes, and reads them back."""
 
     def __init__(
         self,
@@ -84,31 +52,14 @@ class JournalService:
         *,
         note: Optional[str] = None,
     ) -> JournalEntry:
-        """Record a TAKE/SKIP/WAIT decision against ``brief_id``.
+        """Store a decision (case-insensitive) on ``brief_id``.
 
-        Never raises for business-level rejection (a TAKE that
-        exceeds a personal limit) -- that outcome is represented as a
-        persisted, ``RISK_REJECTED`` journal entry, exactly like
-        ``DecisionBriefService.generate_brief`` represents every
-        business-level outcome as a persisted row rather than an
-        exception. Only a missing/invalid ``brief_id`` or an invalid
-        ``decision`` value raises ``ValueError`` -- those are caller
-        errors, not risk-policy outcomes.
-
-        Args:
-            brief_id: The ``DecisionBrief.brief_id`` to decide on.
-            decision: One of ``"TAKE"``/``"SKIP"``/``"WAIT"``
-                (case-insensitive).
-            note: Optional free-text note from the person.
-
-        Returns:
-            The persisted :class:`Database.models.JournalEntry`.
+        A TAKE that breaks a personal limit, or that uses an old brief, is stored as
+        ``RISK_REJECTED`` and not raised.
 
         Raises:
-            ValueError: If ``decision`` is not one of the three valid
-                values, or if no ``DecisionBrief`` exists for
-                ``brief_id``.
-            RepositoryError: If the underlying statement fails.
+            ValueError: If ``decision`` is unknown or the brief does not exist.
+            RepositoryError: If the database fails.
         """
         decision = decision.upper()
         if decision not in VALID_DECISIONS:
@@ -154,34 +105,21 @@ class JournalService:
         exit_price: Optional[float] = None,
         closed_at: Optional[str] = None,
     ) -> JournalEntry:
-        """Attach manual execution/close information to an existing,
-        ACCEPTED TAKE journal entry.
+        """Attach an outcome to an accepted TAKE.
 
-        Only ever recomputes ``realized_r`` when it is genuinely
-        calculable: a real ``exit_price`` was supplied AND the linked
-        brief has a real ``entry_price``/``stop_loss_price`` with
-        positive risk-per-unit. Otherwise ``realized_r`` stays
-        ``None`` -- never guessed.
+        ``realized_r`` stays None when there is no exit price, or when the brief has no
+        entry and stop price with a positive risk per share.
 
         Args:
-            entry_id: The journal entry to update.
-            outcome_status: One of ``"OPEN"``/``"CLOSED_WIN"``/
-                ``"CLOSED_LOSS"``/``"CLOSED_BREAKEVEN"``
+            outcome_status: OPEN, CLOSED_WIN, CLOSED_LOSS or CLOSED_BREAKEVEN
                 (case-insensitive).
-            exit_price: Real, caller-supplied exit price, if known.
-            closed_at: ISO-8601 timestamp of this close. Defaults to
-                real UTC now.
-
-        Returns:
-            The updated :class:`Database.models.JournalEntry`.
+            exit_price: Required for every status except OPEN; the daily loss limit needs it.
+            closed_at: ISO-8601 timestamp. Defaults to the current UTC time.
 
         Raises:
-            ValueError: If ``entry_id`` does not exist, ``outcome_status``
-                is invalid, the entry is not an ACCEPTED TAKE (only
-                a decision that actually committed capital can have an
-                outcome), the entry is already closed, or a close has no
-                usable ``exit_price`` (the daily loss limit needs it).
-            RepositoryError: If the underlying statement fails.
+            ValueError: If the entry does not exist, is not an accepted TAKE or is already
+                closed, or if the status or the exit price is not valid.
+            RepositoryError: If the database fails.
         """
         entry = self._journal_repository.get_by_id(entry_id)
         if entry is None:
@@ -214,19 +152,16 @@ class JournalService:
             realized_r=realized_r,
             closed_at=resolved_closed_at,
         )
-        assert updated is not None  # entry existed above; no concurrent delete path exists
+        assert updated is not None  # entry existed above, and entries are never deleted
         return updated
 
     def get_by_id(self, entry_id: int) -> Optional[JournalEntry]:
-        """Read-only retrieval of one journal entry, or ``None``."""
         return self._journal_repository.get_by_id(entry_id)
 
     def list_by_symbol(self, symbol: str) -> List[JournalEntry]:
-        """Read-only retrieval of every journal entry for ``symbol``."""
         return self._journal_repository.list_by_symbol(symbol.upper())
 
     def list_all(self) -> List[JournalEntry]:
-        """Read-only retrieval of every journal entry."""
         return self._journal_repository.list_all()
 
     def _calculate_realized_r(self, entry: JournalEntry, exit_price: Optional[float]) -> Optional[float]:
@@ -241,9 +176,9 @@ class JournalService:
         return (exit_price - brief.entry_price) / risk_per_unit
 
     def _compute_stats(self) -> RiskLedgerStats:
-        """Derive today's ``RiskLedgerStats`` from real, already-persisted
-        journal entries -- recomputed fresh on every call, never
-        cached, so this is automatically restart-safe.
+        """Compute today's risk statistics from the stored entries.
+
+        "Today" is the UTC day, so it starts at 07:00 WIB.
         """
         entries = self._journal_repository.list_all()
         today = datetime.now(timezone.utc).date().isoformat()

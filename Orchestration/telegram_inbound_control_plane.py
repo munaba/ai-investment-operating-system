@@ -1,92 +1,7 @@
-"""telegram_inbound_control_plane -- Phase E (Telegram Control Plane,
-Task 5, FINAL task).
+"""Telegram commands: fetch updates, check the allowlist, run the command, reply and audit.
 
-OWNS Telegram inbound long-polling, allowlist enforcement, audit
-logging, and the durable long-poll offset. This is the single module
-that ties together the four foundational pieces Tasks 1-4 already
-built, none of which are modified here:
-
-* ``Business.telegram_allowlist_policy.TelegramAllowlistPolicy`` --
-  authorization decision for one ``chat_id`` (Task 2).
-* ``Business.telegram_command_router.parse_command`` -- pure text ->
-  ``ParsedCommand`` parsing (Task 3).
-* ``Orchestration.telegram_command_executor.TelegramCommandExecutor``
-  -- dispatches a ``ParsedCommand`` to the real, already-existing
-  ``ApplicationGraph`` services (Task 4).
-* ``Repository.persistence.telegram_command_audit_repository.
-  TelegramCommandAuditRepository`` -- append-only audit log (Task 1).
-* ``Repository.persistence.telegram_inbound_state_repository.
-  TelegramInboundStateRepository`` -- durable ``last_update_id``
-  (Task 1).
-
-Reply mechanism (LOCKED, unchanged): outbound replies are sent through
-the exact same, already-existing ``Services.notification_service.
-NotificationService`` instance the rest of this codebase already uses
-for Telegram notifications (see ``Business.telegram_notification_channel``
-and ``Core.composition_root._build_notification_service`` /
-``_notification_service_context_factory``). ``NotificationService``
-itself is never modified, subclassed, or monkeypatched here -- this
-module only builds its own ``ServiceContext`` per reply (exactly the
-same value-object construction ``_notification_service_context_factory``
-already performs, just with the *originating* chat id instead of the
-single configured default one, since a reply must go back to whichever
-chat actually sent the command -- ``TelegramNotificationChannel.send()``
-has no seam for that per-call override, so it is not reused directly
-here; nothing about it changes either).
-
-Fetching updates (``getUpdates``) is new in this module because no
-existing component fetches inbound Telegram updates at all -- Tasks
-1-4 are deliberately read-only/parsing/execution-only building blocks
-with no network access of their own (see each module's own docstring).
-Owning that fetch is this task's entire stated purpose ("Own Telegram
-polling"). It talks to the same ``https://api.telegram.org/bot<token>``
-base URL ``NotificationService._send_telegram`` already uses, via a
-plain ``requests``-compatible HTTP client (injectable for tests, lazily
-imported otherwise -- the same seam ``NotificationService`` itself
-uses).
-
-Explicitly OUT OF SCOPE for this module (unchanged from every earlier
-Phase E task):
-
-* No broker/live execution. No automatic paper order. This module
-  never imports anything from an order/broker/execution package, and
-  never calls any such thing -- ``TelegramCommandExecutor`` (Task 4)
-  already structurally forbids it, and this module adds nothing on
-  top of what that executor already dispatches to.
-* No LLM. No provider/agent call of any kind.
-* No risk-limit changes. No new ``Core.config``/environment behavior
-  beyond reading the same ``TELEGRAM_BOT_TOKEN`` environment variable
-  ``Core.composition_root`` already reads for the identical purpose.
-* Does not modify ``main.py``, ``Core.composition_root``, or
-  ``Core.doctor``. Does not modify any of the Task 1-4 modules listed
-  above, or ``Services.notification_service`` /
-  ``Business.telegram_notification_channel``.
-* Not wired into ``Core.composition_root.build_application`` or
-  ``main.py`` by this task -- this module is a standalone,
-  self-contained orchestrator a future (out-of-scope) entrypoint can
-  import and drive. ``build_control_plane_from_graph`` below is the
-  one convenience constructor provided for that future caller; calling
-  it performs no I/O itself.
-
-Restart safety / duplicate protection (LOCKED DECISION): the durable
-``last_update_id`` (``TelegramInboundStateRepository``) is the single
-source of truth for "already processed". Within one ``poll_once()``
-call, updates are processed in ascending ``update_id`` order; the
-in-memory high-water mark is advanced only after an update has been
-fully handled (audit recorded, reply attempted), and is persisted to
-the repository immediately after -- so a crash between two updates
-loses no more than the update currently in flight, which will simply
-be re-fetched (and, per the in-memory/durable check below, safely
-re-attempted -- never double-executed for anything at or below the
-already-persisted offset) on the next call. Any ``update_id`` less
-than or equal to the offset in force at the start of this call is
-skipped entirely (no re-parse, no re-execute, no duplicate audit row,
-no duplicate reply) -- this is what makes a duplicate delivery within
-one fetched batch, or a redelivered already-processed update, a no-op.
-
-Audit vocabulary (LOCKED, shared with Task 1/4, imported -- never
-redefined): ``EXECUTED`` / ``EXECUTED_REPLY_FAILED`` /
-``REJECTED_UNAUTHORIZED`` / ``UNKNOWN_COMMAND`` / ``ERROR``.
+The saved ``last_update_id`` decides what was already handled. It moves after every update,
+so a crash can repeat only the update that was running. ``main.py telegram poll`` does one round.
 """
 
 from __future__ import annotations
@@ -119,71 +34,32 @@ from Services.metadata_keys import MetadataKeys
 from Services.notification_service import NotificationService
 from Services.service_context import ServiceContext
 
-#: Environment variable this module reads the Telegram bot token from
-#: -- the exact same name ``Core.composition_root`` and ``Core.doctor``
-#: already read for the identical credential (see those modules'
-#: ``_TELEGRAM_BOT_TOKEN_ENV`` constants). Read only via the injected
-#: ``env_get``/``Core.config.config.get_str`` seam -- never hard-coded.
 TELEGRAM_BOT_TOKEN_ENV: str = "TELEGRAM_BOT_TOKEN"
 
-#: Fixed ``ServiceContext.agent_name`` this module supplies for every
-#: reply it sends -- mirrors ``Core.composition_root.
-#: _NOTIFICATION_AGENT_NAME``'s own "no real agent/provider turn is
-#: involved" rationale, just labeled for this call site specifically
-#: so the two are distinguishable in logs/audit.
 _REPLY_AGENT_NAME: str = "telegram_inbound_control_plane"
 
-#: HTTP request timeout, in seconds, for the ``getUpdates`` call --
-#: mirrors ``Services.notification_service._REQUEST_TIMEOUT_SECONDS``.
+# For the getUpdates call.
 _REQUEST_TIMEOUT_SECONDS: int = 10
 
-#: Telegram long-poll ``timeout`` query parameter default, in seconds.
-#: ``0`` means "return immediately with whatever is already queued" --
-#: the safe default for a caller-driven ``poll_once()`` loop (a
-#: production long-running driver, out of scope here, may inject a
-#: larger value).
+# How long Telegram may wait for a new update; 0 answers at once. Keep it below the request
+# timeout, or a poll without updates ends as an error.
 _DEFAULT_POLL_TIMEOUT_SECONDS: int = 0
 
 
 class TelegramInboundControlPlaneError(Exception):
-    """Raised only for a failed ``getUpdates`` HTTP call.
-
-    Always caught internally by :meth:`TelegramInboundControlPlane.poll_once`
-    and turned into a failed :class:`PollOutcome` -- never escapes this
-    module's public API.
-    """
+    """A failed ``getUpdates`` call. ``poll_once`` turns it into a failed ``PollOutcome``."""
 
 
 def _default_clock() -> str:
-    """Real UTC-now ISO-8601 timestamp -- this module's sole source of
-    non-determinism, isolated here so it can be overridden by
-    ``TelegramInboundControlPlane``'s injectable ``clock`` for
-    deterministic tests. Mirrors
-    ``Orchestration.telegram_command_executor._default_clock``.
-    """
     return datetime.now(timezone.utc).isoformat()
 
 
 @dataclass(frozen=True)
 class UpdateOutcome:
-    """The fully-resolved outcome of handling one inbound Telegram update.
+    """What happened to one update.
 
-    Attributes:
-        update_id: The Telegram ``update_id`` this outcome is for.
-        chat_id: The originating chat id, or ``None`` if the update
-            carried no message/chat at all.
-        command: The parsed command word (e.g. ``"/plan"``), or ``""``
-            for an update with no command text to parse.
-        status: One of the audit vocabulary constants imported from
-            ``Repository.persistence.telegram_command_audit_repository``,
-            or ``"SKIPPED_NO_COMMAND"`` / ``"SKIPPED_DUPLICATE"`` for
-            the two cases this module handles without writing an audit
-            row at all (see class docstring).
-        reply_sent: ``True`` iff a reply was attempted and succeeded.
-            ``False`` if no reply was attempted, or one was attempted
-            and failed.
-        detail: Optional free-text detail (mirrors the audit row's own
-            ``detail``, when one was written).
+    ``status`` is a status of the audit table, or one of the ``SKIPPED_*`` values below.
+    ``reply_sent`` is False both when no reply was tried and when it failed.
     """
 
     update_id: int
@@ -194,32 +70,17 @@ class UpdateOutcome:
     detail: Optional[str] = None
 
 
-#: Outcome values used only in-process (never written to the audit
-#: table -- the audit vocabulary in
-#: ``telegram_command_audit_repository`` has no equivalent for either,
-#: because neither case involves a command worth auditing).
+# Not written to the audit table.
 SKIPPED_NO_COMMAND: str = "SKIPPED_NO_COMMAND"
 SKIPPED_DUPLICATE: str = "SKIPPED_DUPLICATE"
 
 
 @dataclass
 class PollOutcome:
-    """The result of one :meth:`TelegramInboundControlPlane.poll_once` call.
+    """The result of one ``poll_once`` call.
 
-    Attributes:
-        polling_failed: ``True`` iff the ``getUpdates`` HTTP call
-            itself failed (network error, non-200, non-``ok`` body).
-            When ``True``, ``updates`` is always empty and
-            ``last_update_id`` is unchanged (nothing was fetched, so
-            nothing could have been handled).
-        polling_error: The failure detail when ``polling_failed`` is
-            ``True``, else ``None``.
-        updates: One :class:`UpdateOutcome` per update present in the
-            fetched batch, in ascending ``update_id`` order -- even
-            for updates skipped as duplicates or as having no command.
-        last_update_id: The durable ``last_update_id`` now on record
-            for this state key (after this call), or ``None`` if
-            polling has never advanced.
+    If ``polling_failed`` is True, nothing was handled and ``updates`` is empty. ``last_update_id``
+    is None if no update was ever handled, or if the saved value could not be read.
     """
 
     polling_failed: bool
@@ -229,13 +90,7 @@ class PollOutcome:
 
 
 class TelegramInboundControlPlane:
-    """Owns Telegram inbound polling + allowlist + audit + durable offset.
-
-    Constructor injection only, mirroring every other
-    service/orchestrator in this codebase. Holds no reference to any
-    broker/execution component (there is no import of any such thing
-    here) and performs no LLM/provider call of any kind.
-    """
+    """Handles the commands of one bot. ``state_key`` names its saved offset."""
 
     def __init__(
         self,
@@ -251,44 +106,8 @@ class TelegramInboundControlPlane:
         state_key: str = DEFAULT_STATE_KEY,
         poll_timeout_seconds: int = _DEFAULT_POLL_TIMEOUT_SECONDS,
     ) -> None:
-        """Store the collaborators this control plane coordinates.
-
-        Args:
-            allowlist_policy: The real (or test-double)
-                ``TelegramAllowlistPolicy`` -- Task 2. Stored by
-                identity, never rebuilt here.
-            executor: The real (or test-double)
-                ``TelegramCommandExecutor`` -- Task 4.
-            audit_repository: The real (or test-double)
-                ``TelegramCommandAuditRepository`` -- Task 1.
-            inbound_state_repository: The real (or test-double)
-                ``TelegramInboundStateRepository`` -- Task 1.
-            notification_service: The existing, unmodified
-                ``NotificationService`` singleton to send replies
-                through -- never a new implementation.
-            bot_token: The Telegram bot token, used both for this
-                module's own ``getUpdates`` call and as the
-                ``telegram_bot_token`` credential handed to
-                ``notification_service`` for replies. Read by the
-                caller (see ``build_control_plane_from_graph``) from
-                the same ``TELEGRAM_BOT_TOKEN`` environment variable
-                ``Core.composition_root`` already reads -- never
-                hard-coded, never invented here.
-            http_client: Optional pre-configured HTTP client (or a
-                test double exposing a ``requests``-compatible
-                ``.get(url, params=..., timeout=...)`` method).
-                Defaults to a lazily-imported ``requests`` module --
-                the same injection seam ``NotificationService`` itself
-                uses.
-            clock: Injectable ISO-8601 UTC-now supplier, used only for
-                ``received_at`` audit timestamps. Defaults to a real
-                clock read; tests may inject a fixed supplier.
-            state_key: Stable identifier for this polling identity.
-                Defaults to ``DEFAULT_STATE_KEY`` for a single-bot
-                deployment.
-            poll_timeout_seconds: Telegram long-poll ``timeout`` query
-                parameter. Defaults to ``0`` (return immediately).
-        """
+        """``http_client`` needs a ``get`` like the one of ``requests``, which is the default.
+        ``clock`` returns the current time as ISO 8601 text in UTC."""
         self._allowlist_policy = allowlist_policy
         self._executor = executor
         self._audit_repository = audit_repository
@@ -300,33 +119,11 @@ class TelegramInboundControlPlane:
         self._state_key = state_key
         self._poll_timeout_seconds = poll_timeout_seconds
 
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
-
     def poll_once(self) -> PollOutcome:
-        """Fetch one batch of Telegram updates and process each deterministically.
+        """Fetch one batch of updates and handle them in ``update_id`` order.
 
-        Never raises: a fetch failure becomes a ``PollOutcome`` with
-        ``polling_failed=True``; a per-update processing failure that
-        happens after a successful fetch is instead caught by
-        ``_process_update`` and turned into an ``ERROR``-status
-        ``UpdateOutcome`` for that update alone (processing continues
-        with the next update). A durable-offset read failure (e.g. the
-        ``telegram_inbound_state``/``telegram_command_audit`` tables
-        not yet migrated -- see ``main.py init``)
-        is treated the same way as a ``getUpdates`` fetch failure: it
-        becomes ``polling_failed=True`` with the underlying detail
-        preserved, never an unhandled exception. ``Core.doctor``'s own
-        Telegram Inbound Control Plane section already surfaces this
-        exact missing-table condition as an actionable BLOCKED check
-        before a caller ever reaches this method; this guard is this
-        method's own belt-and-braces enforcement of its documented
-        "never raises" contract regardless of whether doctor was run
-        first.
-
-        Returns:
-            A :class:`PollOutcome` describing exactly what happened.
+        A failure to read the offset, to fetch or to handle an update is part of the result. Only a
+        failure to save the new offset raises (``RepositoryError``).
         """
         try:
             last_update_id = self._inbound_state_repository.get_last_update_id(self._state_key)
@@ -358,11 +155,7 @@ class TelegramInboundControlPlane:
         for raw_update in sorted(raw_updates, key=lambda item: item.get("update_id", 0)):
             update_id = raw_update.get("update_id")
             if update_id is None:
-                # No identifiable update_id at all -- nothing durable
-                # can be recorded for it, so it is neither audited nor
-                # allowed to advance the offset. Telegram never
-                # actually omits this field; defended against anyway
-                # so a malformed payload cannot raise.
+                # Telegram always sends update_id. Without one there is nothing to save, so skip it.
                 continue
 
             if high_water_mark is not None and update_id <= high_water_mark:
@@ -381,13 +174,7 @@ class TelegramInboundControlPlane:
             outcome = self._process_update(raw_update)
             outcomes.append(outcome)
 
-            # Persist last_update_id only now that this update has been
-            # fully handled (audit written and/or reply attempted, per
-            # _process_update). A failure inside _process_update itself
-            # is already caught there and turned into an ERROR outcome
-            # -- this line still runs, since "handled" (including
-            # handled-with-an-error, which is itself an explicit,
-            # audited terminal outcome) is exactly what happened.
+            # Save after every update, also after an ERROR, so one bad update cannot block the rest.
             high_water_mark = update_id
             self._inbound_state_repository.set_last_update_id(
                 update_id, updated_at=self._clock(), state_key=self._state_key
@@ -400,29 +187,16 @@ class TelegramInboundControlPlane:
             last_update_id=high_water_mark,
         )
 
-    # ------------------------------------------------------------------
-    # Per-update processing
-    # ------------------------------------------------------------------
+    # --- Handling one update ---
 
     def _process_update(self, raw_update: dict) -> UpdateOutcome:
-        """Process exactly one already-fetched, not-yet-handled update.
-
-        Never raises: any unexpected exception from a collaborator
-        this module calls directly (allowlist evaluation, parsing,
-        audit write, reply send -- ``TelegramCommandExecutor.execute``
-        already guarantees it never raises on its own) is caught here
-        and turned into an ``ERROR`` audit row, so ``poll_once`` can
-        always advance past this update.
-        """
+        """Handle one new update. Never raises: an unexpected error is audited as ``ERROR``."""
         update_id = raw_update["update_id"]
         chat_id = self._extract_chat_id(raw_update)
         text = self._extract_text(raw_update)
 
         if text is None:
-            # Not a text message this control plane understands
-            # (e.g. no "message" key at all, or a message with no
-            # "text" -- a photo, a sticker, a service message, ...).
-            # Nothing to route, execute, or audit; still "handled".
+            # A photo, sticker or service message: nothing to run or audit.
             return UpdateOutcome(
                 update_id=update_id,
                 chat_id=chat_id,
@@ -446,11 +220,7 @@ class TelegramInboundControlPlane:
                     raw_text=text,
                     detail=decision.reason,
                 )
-                # LOCKED DECISION: an unauthorized chat gets no reply at
-                # all -- silently dropping an unauthorized command
-                # avoids confirming the bot's presence/behavior to a
-                # chat that was never granted access, and the command
-                # is never executed either way.
+                # No reply, so a stranger cannot find out that the bot is active.
                 return UpdateOutcome(
                     update_id=update_id,
                     chat_id=chat_id,
@@ -461,10 +231,7 @@ class TelegramInboundControlPlane:
                 )
 
             return self._execute_and_reply(parsed, chat_id=chat_id, update_id=update_id, text=text)
-        except Exception as exc:  # noqa: BLE001 -- deliberately broad: any
-            # unexpected failure anywhere in this update's handling must
-            # become an explicit, audited ERROR outcome, never an
-            # exception that escapes poll_once and stalls the offset.
+        except Exception as exc:  # noqa: BLE001 -- one bad update must not block the next ones
             detail = redact_secrets(exc)
             try:
                 self._audit_repository.record(
@@ -476,9 +243,7 @@ class TelegramInboundControlPlane:
                     raw_text=text,
                     detail=detail,
                 )
-            except Exception:  # noqa: BLE001 -- audit itself is unavailable;
-                # still resolve this update as handled below rather than
-                # raise, so the caller does not stall on this update.
+            except Exception:  # noqa: BLE001 -- the audit table is down; still finish this update
                 pass
             return UpdateOutcome(
                 update_id=update_id,
@@ -492,9 +257,7 @@ class TelegramInboundControlPlane:
     def _execute_and_reply(
         self, parsed: ParsedCommand, *, chat_id: Optional[str], update_id: int, text: str
     ) -> UpdateOutcome:
-        """Execute an authorized, parsed command, send its reply, and
-        audit the final outcome exactly once.
-        """
+        """Run an allowed command, send the reply and write one audit row."""
         result: ExecutionResult = self._executor.execute(parsed, chat_id=chat_id, update_id=update_id)
 
         reply_sent = False
@@ -507,11 +270,8 @@ class TelegramInboundControlPlane:
         final_status = result.outcome
         final_detail = result.detail
         if result.outcome == EXECUTED and not reply_sent:
-            # Only a successfully-EXECUTED command's reply failure gets
-            # its own audit status (per the LOCKED, closed audit
-            # vocabulary) -- a reply failure after UNKNOWN_COMMAND/ERROR
-            # does not invent a new status; the reply failure detail is
-            # still preserved below either way.
+            # Only EXECUTED has its own status for a failed reply. Otherwise the status stays and
+            # the reply failure is added to the detail.
             final_status = EXECUTED_REPLY_FAILED
             final_detail = reply_detail if final_detail is None else f"{final_detail}; {reply_detail}"
         elif not reply_sent and reply_detail is not None:
@@ -536,21 +296,13 @@ class TelegramInboundControlPlane:
             detail=final_detail,
         )
 
-    # ------------------------------------------------------------------
-    # Reply mechanism -- delegates to the existing NotificationService
-    # ------------------------------------------------------------------
+    # --- Reply ---
 
     def _send_reply(self, chat_id: str, text: str) -> "tuple[bool, Optional[str]]":
-        """Send ``text`` back to ``chat_id`` via the existing
-        ``NotificationService``, never raising.
+        """Return ``(True, None)``, or ``(False, reason)`` if the reply was not sent.
 
-        Returns:
-            ``(True, None)`` on success, or ``(False, detail)`` on any
-            failure -- a failed ``ServiceResult`` (the normal,
-            already-caught-internally failure path) or an unexpected
-            exception (defended against even though
-            ``NotificationService.execute`` documents that it never
-            raises).
+        The reply goes to the chat that asked, while ``TelegramNotificationChannel`` always uses the
+        configured chat. That is why this calls the service directly.
         """
         context = ServiceContext(
             agent_name=_REPLY_AGENT_NAME,
@@ -566,26 +318,19 @@ class TelegramInboundControlPlane:
         )
         try:
             result = self._notification_service.execute(context)
-        except Exception as exc:  # noqa: BLE001 -- defensive; execute() is
-            # documented to never raise, but a reply failure must never
-            # propagate out of this control plane either way.
+        except Exception as exc:  # noqa: BLE001 -- the command ran, so it must still be audited
             return False, redact_secrets(exc)
 
         if result.success:
             return True, None
         return False, result.message or "reply send failed"
 
-    # ------------------------------------------------------------------
-    # Fetching updates -- new in this module (see class docstring)
-    # ------------------------------------------------------------------
+    # --- Fetching updates ---
 
     def _fetch_updates(self, last_update_id: Optional[int]) -> List[dict]:
-        """Call Telegram's ``getUpdates`` and return the raw ``result`` list.
+        """Return the raw updates after ``last_update_id``.
 
-        Raises:
-            TelegramInboundControlPlaneError: If the HTTP call itself
-                fails, or Telegram responds with a non-200 status or a
-                non-``ok`` body. Always caught by ``poll_once``.
+        Raises ``TelegramInboundControlPlaneError`` if the call fails or the answer is not ``ok``.
         """
         http_client = self._get_http_client()
         base_url = f"https://api.telegram.org/bot{self._bot_token}"
@@ -620,11 +365,6 @@ class TelegramInboundControlPlane:
         return list(result) if isinstance(result, list) else []
 
     def _get_http_client(self) -> Any:
-        """Resolve the HTTP client, injected or lazily imported.
-
-        Mirrors ``Services.notification_service.NotificationService.
-        _get_http_client`` exactly (same seam, same failure mode).
-        """
         if self._http_client is not None:
             return self._http_client
         try:
@@ -635,20 +375,11 @@ class TelegramInboundControlPlane:
             ) from exc
         return requests
 
-    # ------------------------------------------------------------------
-    # Raw update helpers
-    # ------------------------------------------------------------------
+    # --- Reading a raw update ---
 
     @staticmethod
     def _extract_chat_id(raw_update: dict) -> Optional[str]:
-        """Return the originating chat id as a string, or ``None``.
-
-        Only ``message.chat.id`` is read (the six supported commands
-        are only ever issued as plain text messages) -- an
-        ``edited_message``/``channel_post``/other update shape yields
-        ``None`` here, which ``_extract_text`` also treats as "nothing
-        to process".
-        """
+        """Return the chat id, or None for an edited message, a channel post and the like."""
         message = raw_update.get("message")
         if not isinstance(message, dict):
             return None
@@ -660,9 +391,7 @@ class TelegramInboundControlPlane:
 
     @staticmethod
     def _extract_text(raw_update: dict) -> Optional[str]:
-        """Return the message's raw text, or ``None`` if this update
-        carries no processable text message.
-        """
+        """Return the message text, or None if there is none (a photo, a sticker)."""
         message = raw_update.get("message")
         if not isinstance(message, dict):
             return None
@@ -680,51 +409,10 @@ def build_control_plane_from_graph(
     poll_timeout_seconds: int = _DEFAULT_POLL_TIMEOUT_SECONDS,
     env_get: Optional[Callable[[str, Optional[str]], Optional[str]]] = None,
 ) -> TelegramInboundControlPlane:
-    """Convenience constructor wiring a ``TelegramInboundControlPlane``
-    from an already-built ``Core.composition_root.ApplicationGraph``.
+    """Build a control plane from an ``ApplicationGraph``.
 
-    Performs no I/O itself -- purely object construction, same as every
-    ``_build_*`` function in ``Core.composition_root`` (which this
-    function deliberately does not modify or add to; a future,
-    out-of-scope entrypoint is responsible for actually calling this).
-
-    Args:
-        graph: The ``ApplicationGraph`` produced by
-            ``Core.composition_root.build_application()``. Read for
-            ``graph.database_manager`` (to construct the two Task 1
-            repositories over the exact same shared database, never a
-            second one), ``graph.manual_scan_service`` /
-            ``.decision_brief_service`` / ``.journal_service`` /
-            ``.performance_summary_production_service`` (to construct
-            the Task 4 executor), and
-            ``graph.service_registry.get("notification_service")``
-            (the exact same ``NotificationService`` singleton
-            ``Core.composition_root._build_notification_service``
-            already registered -- never a second instance).
-        allowlist_policy: Optional pre-built policy; defaults to
-            ``Business.telegram_allowlist_policy.
-            load_telegram_allowlist_policy()`` (Task 2's own
-            environment-driven factory, unmodified).
-        http_client: Passed straight through to
-            ``TelegramInboundControlPlane``.
-        clock: Passed straight through to
-            ``TelegramInboundControlPlane``.
-        state_key: Passed straight through to
-            ``TelegramInboundControlPlane``.
-        poll_timeout_seconds: Passed straight through to
-            ``TelegramInboundControlPlane``.
-        env_get: Optional injected lookup callable
-            (``(key, default) -> Optional[str]``), for testing.
-            Defaults to the shared ``Core.config.config.get_str``.
-
-    Returns:
-        A fully-wired ``TelegramInboundControlPlane``.
-
-    Raises:
-        ValueError: If no ``TELEGRAM_BOT_TOKEN`` is configured -- this
-            control plane cannot poll or reply without one, so failing
-            fast at construction time is preferable to a confusing
-            failure on the first ``poll_once()`` call.
+    Nothing calls this: ``Core.composition_root`` builds the control plane itself. Raises
+    ``ValueError`` if ``TELEGRAM_BOT_TOKEN`` is not set.
     """
     if env_get is None:
         from Core.config import config as _config

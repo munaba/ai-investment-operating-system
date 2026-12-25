@@ -1,47 +1,11 @@
-from __future__ import annotations
+"""``python main.py init``: create or upgrade the database, then add the default data.
 
-"""Activation 1.3 -- ``python main.py init``.
-
-The single official entry point for preparing the AIOS database on a
-new environment, or one whose migrations are not yet complete.
-
-Reuses, rather than reimplements, everything that already existed:
-
-  * ``Database.database_config.DatabaseConfig.from_env()`` -- the same
-    database path/pragma source ``doctor`` and every standalone
-    ``run_*_migrations.py`` script already use. ``init`` never opens a
-    second database path.
-  * ``Database.sqlite_database.SQLiteDatabase`` -- its ``connect()``
-    already creates the parent directory and the database file on
-    first open (see its own docstring); ``init`` does not duplicate
-    that logic.
-  * ``Database.migrations.MigrationRunner`` -- the existing canonical
-    migration abstraction (bootstrap schema, pending-detection,
-    exclusive-lock + nested-savepoint transaction handling, batch
-    rollback on failure). ``init`` does not re-implement any of this;
-    it only orchestrates *calling* it and formatting the result.
-  * ``Database.migration_registry.all_migrations()`` -- the canonical,
-    version-ordered migration plan, shared with ``Core.doctor`` (see
-    Activation 1.3 audit notes in that module).
-
-Scope boundary through Activation 1.3: this module created the
-database, the migration bookkeeping table, and ran schema migrations
-only -- no paper account, no default currency/watchlist entry, no
-other application bootstrap data, and no requirement on any
-Telegram credential or connectivity.
-
-Activation 1.4 extends this, *after* migrations succeed, with the
-minimum application bootstrap from ``Core.bootstrap.run_bootstrap``:
-a default paper account, a watchlist readability check, and a safe
-``.env.example`` template. This still requires no provider credential
-or network connectivity -- ``Core.bootstrap`` touches only the local
-database and local filesystem. Migration and bootstrap remain
-separate transactions/phases (Section 11): a migration failure never
-reaches the bootstrap phase, and the two are reported as distinct
-``Migration:``/``Bootstrap:``/``Overall:`` lines whenever bootstrap is
-attempted, so a fresh reader can never mistake "schema is current" for
-"application is fully initialized" (Section 12).
+Safe to run again. Migrations and ``Core.bootstrap`` are separate phases: a failed migration stops
+``init`` before the bootstrap, and a failed bootstrap leaves the migrations applied. The report
+names both, so a current schema is not mistaken for a finished setup.
 """
+
+from __future__ import annotations
 
 import sys
 from pathlib import Path
@@ -62,11 +26,7 @@ logger = get_logger(__name__)
 
 MigrationEntry = Tuple[Migration, str]
 
-#: Default location for the safe config template this module ensures
-#: exists -- the project root (two levels up from this file:
-#: Core/init_command.py -> Core/ -> project root), not the process's
-#: current working directory, so behavior does not depend on where
-#: ``python main.py init`` happens to be invoked from.
+#: In the project root, not in the working directory, so ``init`` can start from anywhere.
 _DEFAULT_CONFIG_TEMPLATE_PATH = Path(__file__).resolve().parent.parent / ".env.example"
 
 
@@ -76,43 +36,17 @@ def run_init(
     print_fn: Callable[[str], None] = print,
     config_template_path: Optional[Path] = None,
 ) -> int:
-    """Create/open the database, apply every pending migration, then run
-    the Activation 1.4 application bootstrap.
+    """Run both phases. Returns the exit code: 0 on success, also when there was nothing to do.
 
     Args:
-        db_config: Database configuration to use. Defaults to
-            ``DatabaseConfig.from_env()`` -- the same source ``doctor``
-            and every standalone migration runner already use.
-        migrations: ``(Migration, domain)`` pairs to apply, in the
-            order they should be attempted. Defaults to
-            ``Database.migration_registry.all_migrations()`` (the
-            canonical, version-ordered plan). Overridable so tests can
-            inject a forced-failure migration without touching real
-            production schema/domain migrations.
-        print_fn: Injection point for tests to capture output instead
-            of writing to real stdout. Defaults to the builtin
-            ``print``, mirroring ``Core.doctor.run_doctor_command``.
-        config_template_path: Where ``Core.bootstrap.ensure_config_template``
-            should create ``.env.example`` if absent. Defaults to the
-            project root, independent of current working directory.
-            Overridable so tests can point at a temporary directory
-            instead of the real project root.
-
-    Returns:
-        ``0`` on success (including "nothing pending" for migrations
-        and "already bootstrapped" for application data). Non-zero if
-        the database could not be opened, the migration schema could
-        not be created, a migration failed, or a bootstrap step failed.
+        migrations: ``(Migration, domain)`` pairs, by default all. ``domain`` is only a label.
     """
     config = db_config or DatabaseConfig.from_env()
     migration_entries: List[MigrationEntry] = list(migrations) if migrations is not None else _canonical_migrations()
     domain_by_version = {migration.version: domain for migration, domain in migration_entries}
 
     db_path = Path(config.db_path)
-    # Snapshot existence *before* connecting -- SQLiteDatabase.connect()
-    # creates the file (and parent directory) as a side effect of
-    # opening it, so this is the only correct point to observe whether
-    # this run is the one that created it.
+    # Look before connecting: connect() creates the file.
     file_existed_before = db_path.is_file()
 
     lines: List[str] = ["AIOS INIT", "=" * len("AIOS INIT")]
@@ -169,21 +103,8 @@ def run_init(
         try:
             newly_applied = runner.apply([m for m, _domain in migration_entries])
         except DatabaseError as exc:
-            # MigrationRunner.apply() treats one apply() call as fully
-            # atomic (see its own docstring): every migration it
-            # considered "pending" for this call -- regardless of the
-            # order we passed them in, since it internally sorts by
-            # version -- is rolled back together if any one of them
-            # fails. That means, on failure, "applied_after" is
-            # guaranteed equal to "applied_before" *by construction*;
-            # it cannot be used to work out *which* pending migration
-            # was the one that actually failed (all of them look
-            # equally "not applied" afterward). Identify the culprit
-            # instead by matching the raised SQLiteDatabase error text
-            # (which embeds the exact failing SQL statement, see
-            # Database.sqlite_database.SQLiteDatabase.execute) against
-            # each pending migration's own up_statements -- proof from
-            # the actual error, not a guess from list position.
+            # apply() rolls back the whole batch, so after a failure every pending migration looks
+            # unapplied. The error text quotes the failing SQL, and that tells which one it was.
             applied_after = set(runner.applied_versions())
             rollback_success = applied_after == applied_before
 
@@ -253,12 +174,7 @@ def run_init(
             if not newly_applied:
                 lines.append("  Nothing to apply")
 
-        # Activation 1.4: migrations succeeded -- run application
-        # bootstrap as a separate phase (Section 11: migration and
-        # bootstrap are distinct transactions/phases, never claimed as
-        # one atomic step). A bootstrap failure must never be reported
-        # as "INIT SUCCESS" (Section 12), even though migrations
-        # themselves are fully applied and current.
+        # A failure here must end in INIT FAILED, even though the migrations are applied.
         database_manager = DatabaseManager(database, config)
         account_repository = AccountRepository(database_manager)
         watchlist_repository = WatchlistRepository(database_manager)

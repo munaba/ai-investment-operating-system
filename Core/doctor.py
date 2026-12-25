@@ -1,30 +1,11 @@
-from __future__ import annotations
+"""``python main.py doctor``: is AIOS ready to run?
 
-"""Activation 1.2 -- ``python main.py doctor``.
-
-A read-only diagnostic command. It answers "is AIOS ready to run?" by
-inspecting the *actual* environment (Python runtime, installed
-packages, database file/migration state, Telegram configuration, and
-the market-data provider)
-and classifying every check into exactly one of three buckets:
-
-    READY             -- available / usable for what is being checked.
-    OPTIONAL MISSING   -- unavailable, but does not block core usage.
-    BLOCKED            -- unavailable/misconfigured in a way that
-                          prevents the relevant command from working.
-
-Hard boundaries:
-
-  * Never creates the database file.
-  * Never runs, repairs, or reverses a migration.
-  * Never sends a Telegram message.
-  * Never mutates ``Core.config.config`` / process env / any registry.
-
-Reuse, not reinvention. The database path/pragma contract comes from
-``Database.database_config.DatabaseConfig.from_env()``. The migration
-ledger contract (``schema_migrations`` table + version numbers) comes
-from ``Database.schema``/``Database.migrations_*``, unchanged.
+Every check ends as READY, OPTIONAL MISSING (one feature is off, the rest works) or BLOCKED (a
+command will fail). Doctor only reads. It never creates the database file, so each database check
+first tests that the file exists, and the checks here open it with ``mode=ro``.
 """
+
+from __future__ import annotations
 
 import importlib.util
 import sqlite3
@@ -42,13 +23,12 @@ READY = "READY"
 OPTIONAL_MISSING = "OPTIONAL MISSING"
 BLOCKED = "BLOCKED"
 
-#: Ordering used to compute a section's/overall's worst status -- higher
-#: index wins. READY < OPTIONAL MISSING < BLOCKED.
+#: Higher is worse.
 _SEVERITY = {READY: 0, OPTIONAL_MISSING: 1, BLOCKED: 2}
 
 
 def _worst(statuses: Sequence[str]) -> str:
-    """Return the most severe status among ``statuses`` (``READY`` if empty)."""
+    """The most severe status, or READY when there is none."""
     if not statuses:
         return READY
     return max(statuses, key=lambda status: _SEVERITY[status])
@@ -56,13 +36,7 @@ def _worst(statuses: Sequence[str]) -> str:
 
 @dataclass
 class CheckResult:
-    """One diagnostic line item.
-
-    Attributes:
-        label: Short human-readable name (e.g. ``"pandas"``).
-        status: One of ``READY``/``OPTIONAL_MISSING``/``BLOCKED``.
-        detail: One-line explanation of *why* this status was chosen.
-    """
+    """One line of the report. ``detail`` says why the status was chosen."""
 
     label: str
     status: str
@@ -71,12 +45,7 @@ class CheckResult:
 
 @dataclass
 class Section:
-    """A named group of :class:`CheckResult` (e.g. ``"Database"``).
-
-    ``status`` is always the worst status among ``checks`` -- it is
-    computed, never set independently, so a section can never silently
-    disagree with its own line items.
-    """
+    """A named group of checks. The worst check decides its status."""
 
     name: str
     checks: List[CheckResult] = field(default_factory=list)
@@ -89,8 +58,6 @@ class Section:
 
 @dataclass
 class DoctorReport:
-    """The full result of one ``doctor`` run."""
-
     sections: List[Section] = field(default_factory=list)
 
     @property
@@ -99,32 +66,12 @@ class DoctorReport:
 
     @property
     def exit_code(self) -> int:
-        """0 for READY/OPTIONAL MISSING only, non-zero if any BLOCKED.
-
-        Section 7 of the Activation 1.2 spec: no convention existed in
-        the repository prior to this command, so this is the minimal
-        one established here -- OPTIONAL MISSING is never a command
-        failure.
-        """
+        """1 when anything is BLOCKED. OPTIONAL MISSING is not a failure."""
         return 1 if self.overall_status == BLOCKED else 0
 
 
-# ---------------------------------------------------------------------------
-# 4.1 Python version
-# ---------------------------------------------------------------------------
-
 def _check_python_version() -> Section:
-    """Report the running interpreter's version.
-
-    No minimum Python version is declared anywhere in this repository
-    (no ``pyproject.toml``/``setup.py``/``setup.cfg``/``runtime.txt``/
-    ``.python-version`` audited in Section 3 of the Activation 1.2
-    prompt). Per that prompt's Section 4.1, doctor must not invent one:
-    the interpreter that is running *this command right now* is, by
-    definition, capable of running the source (imports below are the
-    proof), so this is reported READY with an explicit note that a
-    minimum has not been declared/verified anywhere else in source.
-    """
+    """Reports the version only: the project declares no minimum to compare it with."""
     version_str = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     check = CheckResult(
         label="Python version",
@@ -139,18 +86,14 @@ def _check_python_version() -> Section:
     return Section(name="Python", checks=[check])
 
 
-# ---------------------------------------------------------------------------
-# 4.2 Required dependency
-# ---------------------------------------------------------------------------
-
-#: (import name, display label) of the packages AIOS cannot start without.
+#: (import name, display name). AIOS cannot start without these.
 _CORE_REQUIRED_PACKAGES: Sequence[tuple[str, str]] = (
     ("dotenv", "python-dotenv"),
     ("pandas", "pandas"),
 )
 
 
-#: (import name, display label) of the packages single features need.
+#: (import name, display name). Only some features need these.
 _OPTIONAL_FEATURE_PACKAGES: Sequence[tuple[str, str]] = (
     ("numpy", "numpy"),
     ("yfinance", "yfinance"),
@@ -158,12 +101,7 @@ _OPTIONAL_FEATURE_PACKAGES: Sequence[tuple[str, str]] = (
 
 
 def _is_importable(module_name: str) -> bool:
-    """True if ``module_name`` can be imported without actually importing it.
-
-    Uses ``importlib.util.find_spec`` (not a live ``import``) so a
-    present-but-broken package doesn't crash doctor -- consistent with
-    every other check in this module never raising.
-    """
+    """Looks the package up without importing it, so a broken package cannot crash doctor."""
     try:
         return importlib.util.find_spec(module_name) is not None
     except (ImportError, ValueError, ModuleNotFoundError):
@@ -199,29 +137,9 @@ def _check_dependencies() -> Section:
     return Section(name="Required Dependencies", checks=checks)
 
 
-# ---------------------------------------------------------------------------
-# 4.3 / 4.4 Database path + migration status
-#
-# _MIGRATION_MODULES / _expected_migrations() moved to
-# Database.migration_registry as part of Activation 1.3 (see that
-# module's docstring) so `python main.py init` and `doctor` share
-# exactly one canonical migration ordering, imported above rather than
-# declared twice.
-# ---------------------------------------------------------------------------
-
-
 def _check_database_and_migrations(db_config: DatabaseConfig) -> tuple[Section, Section]:
-    """Inspect (never create/modify) the database file and its migration
-    ledger.
-
-    Read-only by construction: the database file is only ever opened
-    via a ``sqlite3`` URI connection in ``mode=ro`` (SQLite's own
-    read-only open mode), and only *after* confirming the file already
-    exists on disk -- so a missing database is reported as missing, not
-    silently created (``Database.sqlite_database.SQLiteDatabase.connect()``
-    -- the production connection path -- creates the file on first
-    open, which is exactly the side effect doctor must never trigger).
-    """
+    """Check the file and its migration table. ``SQLiteDatabase`` creates a missing file when it
+    connects, so it is not used here."""
     db_path = Path(db_config.db_path)
     db_checks: List[CheckResult] = []
 
@@ -335,22 +253,7 @@ def _check_database_and_migrations(db_config: DatabaseConfig) -> tuple[Section, 
     return database_section, Section(name="Migrations", checks=migration_checks)
 
 
-# ---------------------------------------------------------------------------
-# 4.6 Telegram configuration
-# ---------------------------------------------------------------------------
-
-#: NOTE on these two names: source has no dedicated env-var contract for
-#: Telegram credentials today -- Services/notification_service.py reads
-#: them only from ServiceContext.metadata
-#: (MetadataKeys.TELEGRAM_BOT_TOKEN / .TELEGRAM_CHAT_ID), supplied by
-#: whatever caller builds that context; no Core.config binding exists
-#: yet (Section 3 audit: no call site does
-#: ``config.get("TELEGRAM_BOT_TOKEN")`` anywhere in source). These two
-#: names are the natural env-var spelling of those same metadata keys,
-#: consistent with this project's GEMINI_API_KEY/OLLAMA_HOST naming
-#: convention -- checked here as a best-effort, clearly-labeled
-#: convention, not as a confirmed source contract. See the deliverable
-#: report's Out-of-Scope Findings.
+#: ``Core.composition_root`` reads the same two names when it sends a notification.
 _TELEGRAM_BOT_TOKEN_ENV = "TELEGRAM_BOT_TOKEN"
 _TELEGRAM_CHAT_ID_ENV = "TELEGRAM_CHAT_ID"
 
@@ -371,10 +274,7 @@ def _check_telegram() -> Section:
             detail=f"{_TELEGRAM_BOT_TOKEN_ENV} and {_TELEGRAM_CHAT_ID_ENV} are both set",
         )
     else:
-        # Per prompt Section 4.6/2.6: Telegram is not a wired production
-        # dependency today (no live command path calls
-        # NotificationService.execute()), so missing credentials are
-        # OPTIONAL MISSING, never BLOCKED.
+        # Not BLOCKED: only notifications and the bot need Telegram.
         check = CheckResult(
             label="Telegram credentials",
             status=OPTIONAL_MISSING,
@@ -388,37 +288,13 @@ def _check_telegram() -> Section:
     return section
 
 
-# ---------------------------------------------------------------------------
-# Phase E Task 6 -- Telegram Inbound Control Plane diagnostic section
-#
-# Distinct from ``_check_telegram()`` above (Activation 1.2, outbound
-# notifications only, unmodified by this task). This section is about
-# the Phase E inbound command path (``python main.py telegram poll`` /
-# ``telegram status``) -- allowlist configuration, the durable
-# long-poll offset, and the most recent inbound command outcome.
-# Read-only, same hard boundaries as every other doctor section: never
-# creates the database file, never runs/repairs a migration, never
-# calls Telegram (no ``getUpdates``/``sendMessage`` here), never
-# mutates ``Core.config.config``. Every check below is wrapped so a
-# failure becomes an explicit BLOCKED line with the real exception
-# message -- this section fails visibly, never silently.
-# ---------------------------------------------------------------------------
-
-
 def _check_telegram_inbound_control_plane(db_config: DatabaseConfig) -> Section:
-    """Report allowlist configuration, credential presence, the
-    ``telegram_control`` migration/table state, the durable poll
-    offset, and the most recent inbound command's outcome.
-    """
+    """Checks for ``main.py telegram poll``: token, allowed chats, tables, poll position and last
+    command. A failure becomes a BLOCKED line with the real error text."""
     checks: List[CheckResult] = []
 
-    # --- Bot token: required for both getUpdates (polling) and replies.
-    # Unlike _check_telegram()'s OPTIONAL_MISSING (no outbound command
-    # path depended on it before this task), the inbound control plane
-    # cannot poll or reply at all without it, so a missing token here
-    # is reported BLOCKED -- it directly prevents `telegram poll` /
-    # `telegram status` from working, per this module's own BLOCKED
-    # definition.
+    # BLOCKED here, but OPTIONAL MISSING in _check_telegram(): polling and replies cannot work
+    # without a token.
     try:
         bot_token = config.get(_TELEGRAM_BOT_TOKEN_ENV)
         checks.append(
@@ -436,11 +312,7 @@ def _check_telegram_inbound_control_plane(db_config: DatabaseConfig) -> Section:
     except Exception as exc:  # noqa: BLE001
         checks.append(CheckResult(label="Bot token", status=BLOCKED, detail=str(exc)))
 
-    # --- Allowlist: fail-closed by design (Business.telegram_allowlist_policy
-    # docstring, LOCKED). An empty allowlist means every inbound chat is
-    # REJECTED_UNAUTHORIZED, which is a real operational block on the
-    # feature (nobody can issue a command), so it is reported BLOCKED
-    # here rather than silently appearing as "0 commands executed".
+    # An empty allowlist rejects every chat, so nobody can use the bot.
     try:
         from Business.telegram_allowlist_policy import load_telegram_allowlist_policy
 
@@ -469,11 +341,6 @@ def _check_telegram_inbound_control_plane(db_config: DatabaseConfig) -> Section:
     except Exception as exc:  # noqa: BLE001
         checks.append(CheckResult(label="Allowlist", status=BLOCKED, detail=str(exc)))
 
-    # --- Table/migration state + polling offset + most recent outcome:
-    # a single read-only sqlite connection, mirroring
-    # _check_database_and_migrations()'s own "mode=ro, only if the file
-    # already exists" contract -- never opens/creates the database,
-    # never runs a migration.
     db_path = Path(db_config.db_path)
     if not db_path.is_file():
         checks.append(
@@ -522,7 +389,6 @@ def _check_telegram_inbound_control_plane(db_config: DatabaseConfig) -> Section:
                 )
             )
 
-            # Durable long-poll offset (Task 1's own restart-safety state).
             cursor.execute(
                 "SELECT last_update_id, updated_at FROM telegram_inbound_state "
                 "WHERE state_key = 'default'"
@@ -546,9 +412,7 @@ def _check_telegram_inbound_control_plane(db_config: DatabaseConfig) -> Section:
                     )
                 )
 
-            # Most recent inbound command outcome -- surfaces a real
-            # failure (ERROR / EXECUTED_REPLY_FAILED) visibly rather
-            # than letting it sit silently in the audit table.
+            # A failed command is shown as BLOCKED, so it does not stay hidden in the audit table.
             cursor.execute(
                 "SELECT command, status, detail, received_at FROM telegram_command_audit "
                 "ORDER BY id DESC LIMIT 1"
@@ -577,18 +441,13 @@ def _check_telegram_inbound_control_plane(db_config: DatabaseConfig) -> Section:
                 )
         finally:
             connection.close()
-    except Exception as exc:  # noqa: BLE001 -- never let a diagnostic
-        # read fail silently; surface it as an explicit BLOCKED line.
+    except Exception as exc:  # noqa: BLE001 -- a failed read becomes a BLOCKED line
         checks.append(
             CheckResult(label="telegram_control tables", status=BLOCKED, detail=str(exc))
         )
 
     return Section(name="Telegram Inbound Control Plane", checks=checks)
 
-
-# ---------------------------------------------------------------------------
-# 4.7 Data provider availability
-# ---------------------------------------------------------------------------
 
 def _check_data_provider() -> Section:
     present = _is_importable("yfinance")
@@ -614,17 +473,8 @@ def _check_data_provider() -> Section:
     return Section(name="Market Data Provider", checks=[check])
 
 
-# ---------------------------------------------------------------------------
-# Phase A -- Product mode
-# ---------------------------------------------------------------------------
-
 def _check_product_mode() -> Section:
-    """Report the active product mode and what it structurally allows.
-
-    Read-only: only reads ``AIOS_PRODUCT_MODE`` via
-    ``Core.product_mode.resolve_product_mode()``, which itself performs
-    no I/O and mutates nothing.
-    """
+    """The product mode and what it allows."""
     status = resolve_product_mode()
     checks: List[CheckResult] = []
 
@@ -675,16 +525,8 @@ def _check_product_mode() -> Section:
     return Section(name="Product Mode", checks=checks)
 
 
-# ---------------------------------------------------------------------------
-# Orchestration
-# ---------------------------------------------------------------------------
-
 def run_doctor() -> DoctorReport:
-    """Run every Activation 1.2 diagnostic check and return the report.
-
-    Read-only: builds no ``ApplicationGraph``, opens no write
-    connection and sends nothing.
-    """
+    """Run every check. Builds no application graph and sends nothing."""
     sections: List[Section] = [_check_product_mode(), _check_python_version(), _check_dependencies()]
 
     db_config = DatabaseConfig.from_env()
@@ -696,7 +538,7 @@ def run_doctor() -> DoctorReport:
     sections.append(_check_telegram_inbound_control_plane(db_config))
     sections.append(_check_data_provider())
 
-    # Activation 12: additive, read-only self-diagnostic sections.
+    # Imported here because that module imports this one.
     from Core.self_diagnostic import run_self_diagnostic
     sections.extend(run_self_diagnostic(db_config))
 
@@ -704,7 +546,6 @@ def run_doctor() -> DoctorReport:
 
 
 def format_report(report: DoctorReport) -> str:
-    """Render ``report`` as the CLI text block ``main.py doctor`` prints."""
     lines: List[str] = []
     lines.append("AIOS DOCTOR")
     lines.append("=" * 60)
@@ -725,15 +566,7 @@ def format_report(report: DoctorReport) -> str:
 
 
 def run_doctor_command(print_fn: Callable[[str], None] = print) -> int:
-    """Entry point called from ``main.py``'s ``python main.py doctor`` path.
-
-    Args:
-        print_fn: Injection point for tests to capture output instead of
-            writing to real stdout. Defaults to the builtin ``print``.
-
-    Returns:
-        The process exit code (see :attr:`DoctorReport.exit_code`).
-    """
+    """Print the report and return the process exit code."""
     report = run_doctor()
     print_fn(format_report(report))
     return report.exit_code

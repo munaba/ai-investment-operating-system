@@ -44,13 +44,9 @@ class WinError32SafeRotatingFileHandler(RotatingFileHandler):
 
 
 class RedactingFormatter(logging.Formatter):
-    """Formatter that strips credentials from the final log line.
-
-    Applied to every handler, so a message, its %-args and any traceback
-    (``exc_info=True``) are all redacted, whichever module logged them:
-    ``requests`` errors quote full URLs (Telegram bot token, Discord
-    webhook token) and provider SDKs may echo keys.
-    """
+    """Removes credentials from the finished log line, so the message, its arguments and a traceback
+    are all covered. Errors from ``requests`` quote full URLs, which hold the Telegram or Discord
+    token."""
 
     def format(self, record: logging.LogRecord) -> str:
         return redact_secrets(super().format(record))
@@ -69,12 +65,7 @@ class ConsoleFormatter(RedactingFormatter):
 
 
 class LoggerFactory:
-    """Thread-safe singleton factory that creates and caches configured loggers.
- 
-    Ensures the ``logs`` directory exists, and that each named logger is
-    configured with a console handler and a rotating file handler exactly
-    once, avoiding duplicate log lines on repeated ``get_logger`` calls.
-    """
+    """Creates and caches the loggers. One shared instance."""
  
     _instance: Optional["LoggerFactory"] = None
     _lock: Lock = Lock()
@@ -82,11 +73,6 @@ class LoggerFactory:
     _handlers: ClassVar[tuple[logging.Handler, ...]] = ()
  
     def __new__(cls) -> "LoggerFactory":
-        """Create or return the existing singleton instance.
- 
-        Returns:
-            The single shared ``LoggerFactory`` instance.
-        """
         if cls._instance is None:
             with cls._lock:
                 if cls._instance is None:
@@ -96,20 +82,19 @@ class LoggerFactory:
  
     @staticmethod
     def _ensure_log_dir() -> None:
-        """Create the ``logs`` directory automatically if it does not exist."""
         _LOG_DIR.mkdir(parents=True, exist_ok=True)
  
     def _shared_handlers(self) -> tuple[logging.Handler, ...]:
         """One console and one file handler for all loggers.
 
-        Each logger used to open logs/app.log itself. Windows cannot rename a
-        file that is open elsewhere, so it was never rotated and only grew.
+        Windows cannot rename a file that is open elsewhere, so with a file handler per logger the
+        log would never rotate.
         """
         if not self._handlers:
             formatter = RedactingFormatter(fmt=_LOG_FORMAT, datefmt=_DATE_FORMAT)
             console = logging.StreamHandler(stream=sys.stdout)
-            # The file keeps every DEBUG line; on the console they were 72% of
-            # the tick log. AIOS_LOG_LEVEL=DEBUG brings them back.
+            # The file keeps every DEBUG line. The console leaves them out: they were 72% of the
+            # tick log. AIOS_LOG_LEVEL=DEBUG brings them back.
             console.setLevel(logging.getLevelNamesMapping().get(
                 os.environ.get("AIOS_LOG_LEVEL", "").strip().upper(), logging.INFO))
             file = WinError32SafeRotatingFileHandler(
@@ -121,17 +106,7 @@ class LoggerFactory:
         return self._handlers
 
     def get_logger(self, name: str = "agent_framework", level: int = logging.DEBUG) -> logging.Logger:
-        """Get a configured logger, creating and caching it on first use.
- 
-        Args:
-            name: Logger name, typically ``__name__`` of the calling module.
-            level: Minimum severity level handled by this logger
-                (``logging.DEBUG``, ``INFO``, ``WARNING``, ``ERROR`` or
-                ``CRITICAL``).
- 
-        Returns:
-            A ``logging.Logger`` instance writing to both console and file.
-        """
+        """Loggers are cached by name, so ``level`` only counts the first time."""
         if name in self._loggers:
             return self._loggers[name]
  
@@ -153,13 +128,6 @@ class LoggerFactory:
  
  
 def get_logger(name: str = "agent_framework", level: int = logging.DEBUG) -> logging.Logger:
-    """Convenience function to obtain the shared, configured singleton logger.
- 
-    Args:
-        name: Logger name, typically ``__name__`` of the calling module.
-        level: Minimum severity level handled by this logger.
- 
-    Returns:
-        A ``logging.Logger`` instance configured to log to console and file.
-    """
+    """The logger for ``name``. Writes to the console and ``logs/app.log`` (in the working
+    folder)."""
     return LoggerFactory().get_logger(name=name, level=level)
