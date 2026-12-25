@@ -27,10 +27,17 @@ this service holds no reference to ``PaperTradingEngine``/
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from Business.risk_ledger_policy import RiskLedgerPolicy, RiskLedgerStats
+from Business.decision_brief_policy import DEFAULT_STALE_AFTER
+from Business.risk_ledger_policy import (
+    STATUS_RISK_REJECTED,
+    RiskLedgerGateResult,
+    RiskLedgerPolicy,
+    RiskLedgerStats,
+)
 from Database.models import JournalEntry
 from Repository.persistence.decision_brief_repository import DecisionBriefRepository
 from Repository.persistence.journal_repository import JournalRepository
@@ -115,7 +122,16 @@ class JournalService:
         stats = self._compute_stats()
         gate = self._risk_ledger_policy.evaluate(decision, brief, limits, stats)
 
-        decided_at = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc)
+        age = now - datetime.fromisoformat(brief.generated_at)
+        if decision == DECISION_TAKE and age > DEFAULT_STALE_AFTER:
+            gate = RiskLedgerGateResult(
+                status=STATUS_RISK_REJECTED,
+                reason=f"The brief is {age} old (stale after {DEFAULT_STALE_AFTER}); its prices are out of date. "
+                       "Generate a new brief first.",
+            )
+
+        decided_at = now.isoformat()
         planned_r = brief.risk_reward_ratio if (decision == DECISION_TAKE and brief.status == "SUCCESS") else None
 
         return self._journal_repository.create(
@@ -161,9 +177,10 @@ class JournalService:
 
         Raises:
             ValueError: If ``entry_id`` does not exist, ``outcome_status``
-                is invalid, or the entry is not an ACCEPTED TAKE (only
+                is invalid, the entry is not an ACCEPTED TAKE (only
                 a decision that actually committed capital can have an
-                outcome).
+                outcome), the entry is already closed, or a close has no
+                usable ``exit_price`` (the daily loss limit needs it).
             RepositoryError: If the underlying statement fails.
         """
         entry = self._journal_repository.get_by_id(entry_id)
@@ -179,6 +196,13 @@ class JournalService:
         outcome_status = outcome_status.upper()
         if outcome_status not in VALID_OUTCOME_STATUSES:
             raise ValueError(f"outcome_status must be one of {sorted(VALID_OUTCOME_STATUSES)}, got {outcome_status!r}.")
+
+        if entry.outcome_status and entry.outcome_status != "OPEN":
+            raise ValueError(f"Journal entry {entry_id} is already {entry.outcome_status}; a closed entry is final.")
+        if outcome_status != "OPEN" and exit_price is None:
+            raise ValueError(f"{outcome_status} needs an exit price; without it the loss limits cannot count this trade.")
+        if exit_price is not None and not (math.isfinite(exit_price) and exit_price > 0):
+            raise ValueError(f"exit_price must be a positive number, got {exit_price!r}.")
 
         realized_r = self._calculate_realized_r(entry, exit_price)
         resolved_closed_at = closed_at or datetime.now(timezone.utc).isoformat()

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -93,7 +94,7 @@ def _build(db_path: Path):
 def _success_brief(brief_repo: DecisionBriefRepository, symbol: str = "BBCA", **overrides):
     defaults = dict(
         symbol=symbol,
-        generated_at="2026-08-22T09:00:00+00:00",
+        generated_at=datetime.now(timezone.utc).isoformat(),
         status="SUCCESS",
         entry_price=9000.0,
         stop_loss_price=8820.0,
@@ -174,7 +175,7 @@ def scenario_take_against_non_success_brief_rejected():
         _set_limits(limits_repo)
         brief = brief_repo.create(
             symbol="TLKM",
-            generated_at="2026-08-22T09:00:00+00:00",
+            generated_at=datetime.now(timezone.utc).isoformat(),
             status="POLICY_BLOCKED",
             reason="no risk inputs supplied",
         )
@@ -267,7 +268,7 @@ def scenario_realized_r_only_when_genuinely_calculable():
         # Case C: exit_price supplied but linked brief has no real stop -> stays None (never fabricated).
         brief_c = brief_repo.create(
             symbol="BMRI",
-            generated_at="2026-08-22T09:00:00+00:00",
+            generated_at=datetime.now(timezone.utc).isoformat(),
             status="SUCCESS",
             entry_price=5000.0,
             stop_loss_price=5000.0,  # zero risk-per-unit -- degenerate on purpose

@@ -48,6 +48,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -215,7 +216,7 @@ def _build(tmp_dir: str, db_name: str):
 def _make_success_brief(brief_repo, *, symbol="BBCA", entry=9500.0, stop=9300.0, target=9900.0,
                          risk_amount=20000.0, position_size=100.0, rr=2.0):
     brief = brief_repo.create(
-        symbol=symbol, generated_at="2026-08-23T09:00:00+00:00", status=STATUS_SUCCESS,
+        symbol=symbol, generated_at=datetime.now(timezone.utc).isoformat(), status=STATUS_SUCCESS,
         source_snapshot_id=None, reason=None,
         entry_price=entry, stop_loss_price=stop, take_profit_price=target,
         risk_amount=risk_amount, position_size=position_size, risk_reward_ratio=rr,
