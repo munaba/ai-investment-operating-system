@@ -1,6 +1,11 @@
-"""Migration for ``v2_rankings``: one row per (market, signal date, stock).
+"""Migrations for ``v2_rankings`` and ``v2_outcomes``: one row per (market,
+signal date, stock).
 
-Version 35, the next free slot after ``migrations_scheduler``/v34 in the
+``v2_outcomes`` (version 36) keeps the entry and exit prices of a finished
+rebalance. Without it every evaluation asked Yahoo again, and a stock that
+Yahoo had dropped in the meantime changed an already final verdict.
+
+``v2_rankings`` is version 35, the next free slot after ``migrations_scheduler``/v34 in the
 single global version sequence. Applied manually like every other domain
 (``python run_v2_ranking_migrations.py``) and listed in
 ``Database.migration_registry`` so ``init``/``doctor`` know about it.
@@ -38,6 +43,27 @@ V2_RANKINGS_MIGRATIONS = (
             """
             CREATE INDEX IF NOT EXISTS idx_v2_rankings_rebalance
                 ON v2_rankings (market, is_rebalance, signal_date)
+            """,
+        ],
+    ),
+    Migration(
+        version=36,
+        name="create_v2_outcomes_table",
+        up_statements=[
+            """
+            CREATE TABLE IF NOT EXISTS v2_outcomes (
+                market       TEXT NOT NULL,
+                signal_date  TEXT NOT NULL,
+                symbol       TEXT NOT NULL,
+                entry_date   TEXT NOT NULL,
+                exit_date    TEXT NOT NULL,
+                entry_close  REAL,
+                exit_close   REAL,
+                last_close   REAL,
+                tradable     INTEGER NOT NULL,
+                recorded_at  TEXT NOT NULL,
+                PRIMARY KEY (market, signal_date, symbol)
+            )
             """,
         ],
     ),

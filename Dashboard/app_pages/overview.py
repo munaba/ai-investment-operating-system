@@ -89,15 +89,17 @@ for column, name in zip(st.columns(len(MARKET_NAMES), gap="medium"), MARKET_NAME
 st.page_link("app_pages/v2.py", label="Rankings and track record", icon=":material/arrow_forward:")
 
 # --- v1, kept as the comparison ---------------------------------------------
+v1_verdict = snapshot.signal_evaluation.get("official", {}).get("verdict")
+v1_note = "comparison only" + (f", test {v1_verdict}" if v1_verdict in ("PASS", "FAIL") else "")
 with st.container(border=True):
     if current_v1.empty:
-        st.markdown("**v1 scanner** :gray[comparison]")
+        st.markdown(f"**v1 scanner** :gray[{v1_note}]")
         st.caption("No scans yet")
     else:
         counts = with_rec(current_v1)["recommendation"].value_counts()
         buy, wait, sell = (int(counts.get(r, 0)) for r in ("BUY", "WAIT", "SELL"))
         st.markdown(
-            f"**v1 scanner** :gray[{format_time(last_scan_time)}]  \n"
+            f"**v1 scanner** :gray[{v1_note} · {format_time(last_scan_time)}]  \n"
             f":blue-badge[{buy} BUY] :orange-badge[{wait} WAIT] :violet-badge[{sell} SELL]"
         )
         day = scans["scan_time"].dt.date

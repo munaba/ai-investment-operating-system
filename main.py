@@ -332,8 +332,8 @@ def _run_v2_command(app, argv: list[str]) -> int:
     Runs the pre-registered v2 ranking (Business/factor_model.py) for one
     market from sessions completed before ``--as-of`` (default: today in
     the market's own time zone), stores it in ``v2_rankings`` and, on a new
-    rebalance date, sends the picks as one notification. Re-running for a
-    stored signal date re-sends only if the earlier send failed (exit 1).
+    rebalance date, sends the picks as one notification. A failed send exits
+    1 and the next run sends it, also when that run has a newer signal date.
     """
     from zoneinfo import ZoneInfo
 
@@ -364,9 +364,9 @@ def _run_v2_command(app, argv: list[str]) -> int:
         print(usage)
         return 2
 
-    service = V2RankingService(V2RankingRepository(app.database_manager))
+    repository = V2RankingRepository(app.database_manager)
     try:
-        result = service.run(market, as_of, now)
+        result = V2RankingService(repository).run(market, as_of, now)
     except Exception as exc:  # noqa: BLE001 -- report cleanly, non-zero exit
         print(f"V2 RANK FAILED market={market.name}: {exc}")
         return 1
@@ -379,24 +379,31 @@ def _run_v2_command(app, argv: list[str]) -> int:
     else:
         print(f"  no rebalance: {result.sessions_since_rebalance} of {HOLD} sessions since the last one")
     print("  top 10: " + ", ".join(f"{s} {v:+.1%}" for s, v in result.top))
+    if result.untraded:
+        print(f"  not traded for 20 sessions, cannot be bought: {', '.join(result.untraded)}")
+    if not repository.outcomes_table_exists():
+        print("  finished rebalances are not stored yet: run 'python main.py init' once")
 
-    if not result.is_rebalance:
-        return 0
-
-    # Delivery is tracked in notification_dedup_state (signature = signal date),
-    # not by "already stored": a failed send is retried on the next run for the
-    # same signal date, and a delivered one is never sent twice.
+    # Delivery is tracked in notification_dedup_state (signature = signal date
+    # of the rebalance), not by "already stored": undelivered picks are sent by
+    # the next run, and delivered ones are never sent twice.
     dedup = NotificationDedupRepository(app.database_manager)
     alert_type = f"v2_rank:{market.name}"
     previous = dedup.get(alert_type)
-    if previous is not None and previous.last_signature == result.signal_date:
+    if previous is None and not result.is_rebalance:
+        return 0  # sent before delivery was tracked
+    rebalance_date = repository.last_rebalance_date(market.name)
+    if previous is not None and previous.last_signature == rebalance_date:
         return 0
 
-    v3_extra = [s for s, _ in result.top[len(result.picks):10]]
+    ranking = repository.get_ranking(market.name, rebalance_date)
+    picks = [row.symbol for row in ranking if row.picked]
+    v3_extra = [row.symbol for row in ranking[:10] if not row.picked]
     message = (
-        f"AIOS v2 picks {label} (closes up to {result.signal_date}, hold {HOLD} trading days):\n"
-        + "\n".join(f"{i}. {s}" for i, s in enumerate(result.picks, 1))
+        f"AIOS v2 picks {label} (closes up to {rebalance_date}, hold {HOLD} trading days):\n"
+        + "\n".join(f"{i}. {s}" for i, s in enumerate(picks, 1))
         + (f"\nv3 (top 10) adds: {', '.join(v3_extra)}" if v3_extra else "")
+        + (f"\nNot traded for 20 sessions, cannot be bought: {', '.join(result.untraded)}" if result.untraded else "")
         + "\nRule: highest close vs 200-day average. Research signal, not financial advice."
     )
     try:
@@ -405,7 +412,7 @@ def _run_v2_command(app, argv: list[str]) -> int:
             timestamp=now.isoformat(),
             title=f"AIOS v2 picks {label}",
             message=message,
-            metadata={"market": market.name, "signal_date": result.signal_date, "picks": result.picks},
+            metadata={"market": market.name, "signal_date": rebalance_date, "picks": picks},
         ))
     except Exception as exc:  # noqa: BLE001 -- picks are stored; the next run retries the send
         print(f"  notification failed: {exc}")
@@ -416,7 +423,7 @@ def _run_v2_command(app, argv: list[str]) -> int:
         )
         return 1
     dedup.record(alert_type, last_status=STATUS_SENT, updated_at=now.isoformat(),
-                 last_signature=result.signal_date, last_sent_at=now.isoformat())
+                 last_signature=rebalance_date, last_sent_at=now.isoformat())
     print("  notification sent")
     return 0
 

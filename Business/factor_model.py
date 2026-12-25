@@ -220,6 +220,41 @@ def rank_universe(market: Market, close: pd.DataFrame, volume: pd.DataFrame, hol
     return Ranking(market=market.name, signal_date=t.date(), scores=scores, weights={V2_FACTOR: 1.0})
 
 
+def tradable(volume: pd.DataFrame, signal_date: date, sessions: int = 20) -> pd.Series:
+    """Per stock: did it trade at all in the last ``sessions`` up to ``signal_date``?
+
+    A suspended stock keeps its last price, so its trend score settles at 0
+    and it climbs the ranking whenever the market falls (WIKA, suspended since
+    February 2025, was in the IDX top 10 on 42 days up to November 2026).
+    """
+    return (volume[volume.index.date <= signal_date].tail(sessions) > 0).any()
+
+
+@dataclass(frozen=True)
+class HoldingWindow:
+    """Prices of one rebalance. ``prices``: index symbol, columns
+    ``entry_close``, ``exit_close``, ``last_close`` (last known close up to the
+    exit) and ``tradable``. The exit parts are empty until the hold has ended."""
+
+    entry_date: date | None
+    exit_date: date | None
+    prices: pd.DataFrame
+
+
+def holding_window(close: pd.DataFrame, volume: pd.DataFrame, signal_date: date, symbols: list[str],
+                   hold: int = HOLD) -> HoldingWindow:
+    """Entry at the first close after ``signal_date``, exit ``hold`` sessions later."""
+    after = close.index[close.index.date > signal_date]
+    entry = after[0] if len(after) > 0 else None
+    exit_ = after[hold] if len(after) > hold else None
+    prices = pd.DataFrame(index=symbols)
+    prices["entry_close"] = close.loc[entry].reindex(symbols) if entry is not None else np.nan
+    prices["exit_close"] = close.loc[exit_].reindex(symbols) if exit_ is not None else np.nan
+    prices["last_close"] = close.loc[:exit_].ffill().iloc[-1].reindex(symbols) if exit_ is not None else np.nan
+    prices["tradable"] = tradable(volume, signal_date).reindex(symbols, fill_value=False)
+    return HoldingWindow(entry.date() if entry is not None else None, exit_.date() if exit_ is not None else None, prices)
+
+
 def history_window(signal_end: date, years: int = 5) -> tuple[date, date]:
     """[start, end) for :func:`yahoo_panel` so the last row is before ``signal_end``."""
     return signal_end - timedelta(days=365 * years), signal_end

@@ -4,6 +4,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+import pandas as pd
+
+from Business.factor_model import HoldingWindow
 from Repository.persistence.base_persistence_repository import BasePersistenceRepository
 
 
@@ -61,6 +64,10 @@ class V2RankingRepository(BasePersistenceRepository):
         )
         return [self._row(r) for r in result.rows]
 
+    def latest_signal_date(self, market: str) -> str | None:
+        result = self._execute("SELECT MAX(signal_date) AS d FROM v2_rankings WHERE market = ?", (market,))
+        return result.rows[0]["d"] if result.rows else None
+
     def last_rebalance_date(self, market: str, before: str | None = None) -> str | None:
         """Latest rebalance signal date, optionally strictly before ``before``."""
         sql = "SELECT MAX(signal_date) AS d FROM v2_rankings WHERE market = ? AND is_rebalance = 1"
@@ -77,6 +84,28 @@ class V2RankingRepository(BasePersistenceRepository):
             (market, signal_date),
         )
         return [r["symbol"] for r in result.rows]
+
+    def outcomes_table_exists(self) -> bool:
+        return bool(self._execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_outcomes'").rows)
+
+    def rebalances_without_outcome(self, market: str) -> list[str]:
+        result = self._execute(
+            "SELECT DISTINCT signal_date AS d FROM v2_rankings WHERE market = ? AND is_rebalance = 1 "
+            "AND signal_date NOT IN (SELECT signal_date FROM v2_outcomes WHERE market = ?) ORDER BY d",
+            (market, market),
+        )
+        return [r["d"] for r in result.rows]
+
+    def save_outcomes(self, market: str, signal_date: str, window: HoldingWindow, recorded_at: str) -> None:
+        """Write once: a recorded outcome is never replaced."""
+        value = lambda x: None if pd.isna(x) else float(x)
+        rows = [
+            (market, signal_date, symbol, window.entry_date.isoformat(), window.exit_date.isoformat(),
+             value(p.entry_close), value(p.exit_close), value(p.last_close), int(p.tradable), recorded_at)
+            for symbol, p in zip(window.prices.index, window.prices.itertuples(index=False))
+        ]
+        with self._session() as session:
+            session.executemany("INSERT INTO v2_outcomes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
 
     @staticmethod
     def _row(r) -> V2RankingRow:

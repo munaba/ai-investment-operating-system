@@ -545,7 +545,8 @@ class IDXDailyScheduler:
                 title="IDX Session Scan",
                 message=(
                     f"Session scan at {generated_at}: {report.total_symbols} symbol(s) "
-                    f"ranked. Signature changed since the last sent brief."
+                    f"ranked. Signature changed since the last sent brief. "
+                    f"v1 is a comparison only: its pre-registered test ended FAIL."
                 ),
                 metadata={"generated_at": generated_at, "total_symbols": report.total_symbols},
             ),
