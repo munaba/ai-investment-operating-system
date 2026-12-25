@@ -94,6 +94,21 @@ with st.container(border=True):
                                   help="A verdict needs this many picks whose 20-day hold has ended.")
                         st.metric("Mean net excess", "—" if "mean_net" not in s else f"{s['mean_net']:+.2%}")
                         st.metric("Pending", s["pending"])
+            strength = evaluation.get("strength", {})
+            if strength.get("v2"):  # absent in exports made before 2026-12-25
+                rules = strength["rules"]
+                parts = []
+                for version in ("v2", "v3"):
+                    s = strength[version]
+                    text, color = labels.get(s["verdict"], (s["verdict"], "gray"))
+                    done = ", ".join(f"{m.upper()} {n}/{rules['rebalances_per_market']}"
+                                     for m, n in sorted(s["rebalances"].items()))
+                    parts.append(f"**{version}** :{color}-badge[{text}] {done}")
+                st.markdown("Second test, both markets together: " + " · ".join(parts))
+                st.caption(
+                    f"One result per rebalance from {rules['signals_from']} on, only stocks that still trade. "
+                    "Stricter than the test above: random picks pass it 8% of the time instead of 17-27%."
+                )
             picks = pd.DataFrame([p for p in evaluation.get("picks", []) if p["market"] == market])
             if not picks.empty:
                 picks = picks.assign(**{c: pd.to_numeric(picks[c], errors="coerce") * 100

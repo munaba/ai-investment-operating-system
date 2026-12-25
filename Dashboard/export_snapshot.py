@@ -147,9 +147,9 @@ def _v2_rankings(conn: sqlite3.Connection, existing: set[str]) -> list[dict]:
 def _v2_evaluation(db_path: Path) -> dict:
     """Registered v2/v3 evaluation (needs Yahoo prices); never fails the export."""
     try:
-        from Evaluation.v2_evaluation import evaluate, load_rebalances
+        from Evaluation.v2_evaluation import evaluate, load_outcomes, load_rebalances
 
-        return {"status": "OK", **evaluate(load_rebalances(db_path))}
+        return {"status": "OK", **evaluate(load_rebalances(db_path), outcomes=load_outcomes(db_path))}
     except Exception as exc:  # noqa: BLE001 -- offline, Yahoo down, missing deps
         return {"status": "UNAVAILABLE", "error": redact_secrets(f"{type(exc).__name__}: {exc}")}
 

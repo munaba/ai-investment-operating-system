@@ -295,3 +295,101 @@ Honest status when this was written: the latest published dashboard
 snapshot showed 0 completed v2 and 0 completed v3 picks in both markets, so
 the rule was fixed before any v2 or v3 outcome existed in that snapshot. The
 data behind the live database was not inspected for this change.
+
+## 2026-12-25 addendum: the v1 test is finished, verdict FAIL
+
+Numbers from the public dashboard snapshot of 2026-12-23 (official sample,
+signals from 2026-11-24 on), under the unchanged v1 rules:
+
+| Measure | Value | Needed for PASS |
+|---|---|---|
+| Completed BUY signals | 71 (30 more pending) | at least 30 |
+| Hit rate (excess > 0) | 47.9% | more than 50% |
+| Mean excess return | +0.14% | more than 0 |
+| Mean forward return | -1.41% | not part of the rule |
+
+The verdict is **FAIL**: a v1 `BUY` beat the watchlist slightly less often
+than a coin flip. v1 is not tuned or restarted. It keeps running unchanged
+as the comparison the v2 registration asks for, and its labels must not be
+read as advice.
+
+Two facts about the sample, for anyone who reuses it:
+
+- 21 of the 101 official `BUY` signals come from a scan before 09:15 WIB. At
+  that time the newest daily bar can still be the previous session's.
+- `fundamental` was `undervalued` in all 1,595 successful official scans, so
+  valuation never separated one stock from another and `BUY` depended on the
+  price trend (and, rarely, news) alone.
+
+## 2026-12-25 addendum: data checks before a v2/v3 ranking is stored
+
+The v2 and v3 rules (score, universes, picks, rebalance rule, outcome, costs,
+verdict) are unchanged. What changed is when `v2 rank` accepts its input:
+
+- A ranking is refused when it covers fewer than 95% of the stocks in the
+  previous stored ranking of that market. Yahoo sometimes serves a last
+  session that is only partly filled; until now 20 stocks were enough, and the
+  picks could come from a fraction of the universe. A refused run is tried
+  again every hour while the scheduler runs.
+- A signal date older than the newest stored one is refused. `--as-of` with a
+  past date used to add a rebalance whose outcome was already known.
+- Bars dated today in the market's time zone are ignored even when `--as-of`
+  lies in the future.
+
+Effect on the running test: no stored ranking had fewer than 59 (IDX) or 99
+(US) stocks, and none was back-dated, so nothing recorded so far changes. One
+deviation is recorded here: on 2026-12-23 the US run found an empty last
+session and stored nothing, so the second US rebalance has signal date
+2026-12-23 instead of 2026-12-22.
+
+## 2026-12-25 addendum: outcomes are stored, prices no longer change them
+
+The v2/v3 rules are unchanged. Until now every evaluation asked Yahoo for the
+entry and exit prices again. When Yahoo later dropped a stock (a delisting, a
+new ticker), its finished picks went back to "pending", another rebalance
+moved into the frozen group and the "final" verdict could change: in a
+synthetic test one delisting flipped 4 of 60 verdicts.
+
+From this section on, `python main.py v2 rank` writes the entry close, the
+exit close and the last known close of every ranked stock to `v2_outcomes`
+once the holding period of a rebalance has ended and at least 95% of the
+stocks have both prices. A stored outcome is never replaced. Rebalances that
+are not stored yet are still evaluated from Yahoo.
+
+## Second test: strength (registered 2026-12-25)
+
+**The verdicts above stay as registered and keep being reported.** This is an
+extra test, because the registered one separates skill from luck poorly.
+Measured on seven years of prices (2019-12 to 2026-12, the registered
+universes, all 20 rebalance schedules, every possible window):
+
+| Rule | Real v2 ranking passes | Five random stocks pass |
+|---|---|---|
+| Registered verdict, IDX | 37% | 17% |
+| Registered verdict, US | 38% | 27% |
+| **Strength test, v2, both markets** | **40%** | **8%** |
+| Registered verdict v3, IDX / US | 33% / 33% | 17% / 26% |
+| Strength test, v3, both markets | 21% | 8% |
+
+| Item | Rule |
+|---|---|
+| Sample | Rebalances with a signal date from **2026-12-23** on. Their outcomes were unknown when this was written. The first rebalances (IDX 2026-11-25, US 2026-11-23) do not count; the US one had already ended, its result was not looked at. |
+| Stocks | The stored ranking without stocks that did not trade at all in the 20 sessions up to the signal date. They cannot be bought, but their frozen price climbs the ranking when the market falls (WIKA, suspended since February 2025, was in the IDX top 10 on 42 days up to November 2026). |
+| Picks | The 5 (v2) and 10 (v3) best remaining stocks, equal weight. |
+| Value per rebalance | Mean return of the picks minus the mean return of all remaining stocks, minus the round-trip cost for the share of picks that is new. Same entry and exit as v2. **One number per rebalance**, because picks of one date move together and are not separate evidence. |
+| Stock halted during the hold | Counts with its last close instead of dropping out. |
+| Decision | Once both markets have **12** finished rebalances: t = mean / (standard deviation / sqrt(24)) over the first 12 of each market. **PASS** if t is at least **1.0**, else **FAIL**. Before that `DATA_TIDAK_CUKUP`. Later rebalances change nothing. |
+| Main result | v2. The v3 result is reported next to it, but was expected to be weak from the start. |
+
+How to read it:
+
+- The decision comes after about a year (December 2027 if no run is missed).
+  There is no honest shortcut: with fewer rebalances the test cannot
+  tell the two columns above apart.
+- `PASS` is five times likelier for the ranking as it behaved in the past than
+  for random picks. It is evidence, not proof, and the 40% is optimistic:
+  the rule was developed on the same prices.
+- `FAIL` does not show that v2 is useless. Even the real ranking fails 60% of
+  the time. It means that the evidence is too weak to act on.
+
+Implementation: the `strength` block of `Evaluation/v2_evaluation.py`.

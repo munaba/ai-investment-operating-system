@@ -106,7 +106,7 @@ The scheduler is **fail-closed** for uncovered years: `is_trading_day()` returns
 
 ## Evaluation
 
-Signal quality is judged by a pre-registered test ([Docs/SIGNAL_EVALUATION.md](Docs/SIGNAL_EVALUATION.md)): do BUY signals beat the equal-weight watchlist over the next five trading days? Rules were fixed on 2026-11-24, before the automated scans produced any outcome; the verdict stays `DATA_TIDAK_CUKUP` until 30 BUY signals complete. Run `python Evaluation/signal_evaluation.py`; results also appear on the dashboard's *Signal track record* page.
+Signal quality is judged by a pre-registered test ([Docs/SIGNAL_EVALUATION.md](Docs/SIGNAL_EVALUATION.md)): do BUY signals beat the equal-weight watchlist over the next five trading days? Rules were fixed on 2026-11-24, before the automated scans produced any outcome. **The v1 scanner failed this test** (snapshot of 2026-12-23: 71 completed BUY signals, 47.9% beat the watchlist, mean excess +0.14%), so its BUY labels are kept only as a comparison for v2/v3, whose own verdicts are still open. Run `python Evaluation/signal_evaluation.py`; results also appear on the dashboard's *Signal track record* page.
 
 The evaluation harness covers layers L1–L5; see `Evaluation/README.md`. Latest committed baseline (2026-10-31, `Evaluation/baseline.json`): L2 engine 4032/4032 passed (32 golden cases + 4000 property-based).
 
