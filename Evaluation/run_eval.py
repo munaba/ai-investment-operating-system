@@ -105,6 +105,7 @@ def eval_l2_position_performance_golden() -> Tuple[int, int]:
     @dataclass
     class MockPosition:
         realized_pnl: float
+        status: str = "closed"
 
     cases = json.loads((_PROJ / "Evaluation/golden_cases/l2_position_performance_golden.json").read_text())
     passed = 0
@@ -117,7 +118,7 @@ def eval_l2_position_performance_golden() -> Tuple[int, int]:
         pnls = case["input"]["pnls"]
         exp = case["expected"]
 
-        # Mock Position objects — engine only reads .realized_pnl
+        # Mock Position objects — engine only reads .realized_pnl and .status
         positions = [MockPosition(realized_pnl=pnl) for pnl in pnls]
         result = engine.calculate(positions)
 
@@ -296,6 +297,7 @@ def eval_l2_property_position_performance(n_examples: int = 1000) -> Tuple[int, 
     @dataclass
     class MockPosition:
         realized_pnl: float
+        status: str = "closed"
 
     mismatches = []
     total = [0]
@@ -657,12 +659,12 @@ def eval_l3_signals_baseline() -> Tuple[int, int]:
 # ---------------------------------------------------------------------------
 
 def eval_l5_orchestration_baseline() -> Tuple[int, int]:
-    """L5 Orchestration — job completion rate from scheduler_job_runs.
+    """L5 Orchestration — how many IDX trading days have a successful v2 ranking.
 
-    Kurang dari 5 hari bursa IDX observasi = DATA_TIDAK_CUKUP (bukan
-    FAIL): completion rate dari 1-2 tanggal tidak mewakili rutinitas
-    scheduler. Threshold 5 hari bursa ada di thresholds.json
-    (``L5_orchestration.minimum_trading_days``).
+    Dihitung dari hari pertama ranking tercatat di ``scheduler_job_runs`` sampai
+    yang terakhir. Job v1 (pensiun Desember 2026) tidak ikut. Kurang dari
+    ``L5_orchestration.minimum_trading_days`` hari = DATA_TIDAK_CUKUP, bukan
+    FAIL: 1-2 hari tidak mewakili rutinitas scheduler.
     """
     if not _DB_PATH.exists():
         print("L5 Orchestration: SKIP (DB not found)")
@@ -679,54 +681,39 @@ def eval_l5_orchestration_baseline() -> Tuple[int, int]:
 
     try:
         cur.execute("""
-            SELECT trading_date, COUNT(*) as job_count
-            FROM scheduler_job_runs
-            GROUP BY trading_date
-            ORDER BY trading_date
+            SELECT trading_date, status FROM scheduler_job_runs
+            WHERE job_type = 'v2_rank_idx'
         """)
-        job_rows = cur.fetchall()
+        ranked = dict(cur.fetchall())
     except Exception:
         conn.close()
         print("L5 Orchestration: DATA_TIDAK_CUKUP (scheduler_job_runs table not present)")
         return 0, 0
     conn.close()
 
-    if not job_rows:
-        print("L5 Orchestration: NO_DATA (0 rows in scheduler_job_runs)")
+    if not ranked:
+        print("L5 Orchestration: NO_DATA (0 v2_rank_idx rows in scheduler_job_runs)")
         return 0, 0
 
-    from datetime import date as _date
+    from datetime import date as _date, timedelta
 
     from Business.idx_market_calendar import load_idx_market_calendar
 
     cal = load_idx_market_calendar(env_get=lambda _k, _d: "")
-    trading_rows = [r for r in job_rows if cal.is_trading_day(_date.fromisoformat(r[0]))]
-    non_trading_rows = [r for r in job_rows if r not in trading_rows]
+    first, last = (_date.fromisoformat(pick(ranked)) for pick in (min, max))
+    days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
+    days = [day.isoformat() for day in days if cal.is_trading_day(day)]
 
     min_days = _THRESH["L5_orchestration"]["minimum_trading_days"]
-    if len(trading_rows) < min_days:
-        print(
-            f"L5 Orchestration: DATA_TIDAK_CUKUP "
-            f"({len(trading_rows)} trading days < {min_days} required)"
-        )
-        print(
-            f"  Observed dates: {', '.join(r[0] for r in trading_rows) or 'none'}; "
-            f"non-trading rows excluded: {len(non_trading_rows)}"
-        )
-        print(
-            "  Reason: completion rate over < 5 IDX trading days is not a "
-            "meaningful measure of scheduler reliability."
-        )
+    if len(days) < min_days:
+        print(f"L5 Orchestration: DATA_TIDAK_CUKUP ({len(days)} trading days < {min_days} required)")
         return 0, 0
 
-    EXPECTED_JOBS_PER_DATE = 6
-    total_trading_dates = len(trading_rows)
-    total_jobs_executed = sum(r[1] for r in trading_rows)
-    expected_total = total_trading_dates * EXPECTED_JOBS_PER_DATE
-    completion_rate = total_jobs_executed / expected_total if expected_total > 0 else 0.0
-
-    print(f"L5 Orchestration: {total_jobs_executed}/{expected_total} jobs = {completion_rate:.2%}")
-    print(f"  Trading dates observed: {total_trading_dates}")
+    missed = [day for day in days if ranked.get(day) != "SUCCESS"]
+    completion_rate = 1 - len(missed) / len(days)
+    print(f"L5 Orchestration: {len(days) - len(missed)}/{len(days)} trading days ranked = {completion_rate:.2%}")
+    if missed:
+        print(f"  Not ranked: {', '.join(missed)}")
 
     passed = 0
     failed = 0

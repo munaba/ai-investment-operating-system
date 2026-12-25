@@ -30,6 +30,7 @@ from Database.backup import create_backup, prune_backups, verify_backup
 from Database.database_config import DatabaseConfig
 from Database.models import RankingSnapshot
 from Orchestration.tool_context import ToolContext
+from Repository.persistence.scheduler_state_repository import SchedulerStateRepository
 
 logger = get_logger(__name__)
 
@@ -246,18 +247,11 @@ def _run_v2_command(app, argv: list[str]) -> int:
     the market's own time zone), stores it in ``v2_rankings`` and, on a new
     rebalance date, sends the picks as one notification. A failed send exits
     1 and the next run sends it, also when that run has a newer signal date.
+    A run without ``--as-of`` is a scheduled one and goes into the job history.
     """
     from zoneinfo import ZoneInfo
 
-    from Business.factor_model import HOLD, MARKETS
-    from Business.notification_event import NotificationEventType
-    from Business.v2_ranking_service import V2RankingService
-    from Repository.persistence.notification_dedup_repository import (
-        STATUS_FAILED,
-        STATUS_SENT,
-        NotificationDedupRepository,
-    )
-    from Repository.persistence.v2_ranking_repository import V2RankingRepository
+    from Business.factor_model import MARKETS
 
     usage = "Usage: python main.py v2 rank --market idx|us [--as-of YYYY-MM-DD]"
     if not argv or argv[0] != "rank":
@@ -276,12 +270,37 @@ def _run_v2_command(app, argv: list[str]) -> int:
         print(usage)
         return 2
 
+    if "--as-of" in options:
+        return 1 if _rank_market(app, market, as_of, now) else 0
+    jobs, job = SchedulerStateRepository(app.database_manager), (f"v2_rank_{market.name}", as_of.isoformat())
+    jobs.start(*job, started_at=now.isoformat())
+    error = _rank_market(app, market, as_of, now)
+    finished_at = datetime.now(timezone.utc).isoformat()
+    if error:
+        jobs.mark_failed(*job, finished_at=finished_at, detail=error)
+        return 1
+    jobs.mark_success(*job, finished_at=finished_at)
+    return 0
+
+
+def _rank_market(app, market, as_of: date, now: datetime) -> Optional[str]:
+    """Rank, store and send. Returns what went wrong, or ``None``."""
+    from Business.factor_model import HOLD
+    from Business.notification_event import NotificationEventType
+    from Business.v2_ranking_service import V2RankingService
+    from Repository.persistence.notification_dedup_repository import (
+        STATUS_FAILED,
+        STATUS_SENT,
+        NotificationDedupRepository,
+    )
+    from Repository.persistence.v2_ranking_repository import V2RankingRepository
+
     repository = V2RankingRepository(app.database_manager)
     try:
         result = V2RankingService(repository).run(market, as_of, now)
     except Exception as exc:  # noqa: BLE001 -- report cleanly, non-zero exit
         print(f"V2 RANK FAILED market={market.name}: {exc}")
-        return 1
+        return str(exc) or type(exc).__name__
 
     label = market.name.upper()
     print(f"V2 RANK market={market.name} signal_date={result.signal_date} ranked={result.ranked} "
@@ -303,10 +322,10 @@ def _run_v2_command(app, argv: list[str]) -> int:
     alert_type = f"v2_rank:{market.name}"
     previous = dedup.get(alert_type)
     if previous is None and not result.is_rebalance:
-        return 0  # sent before delivery was tracked
+        return None  # sent before delivery was tracked
     rebalance_date = repository.last_rebalance_date(market.name)
     if previous is not None and previous.last_signature == rebalance_date:
-        return 0
+        return None
 
     ranking = repository.get_ranking(market.name, rebalance_date)
     picks = [row.symbol for row in ranking if row.picked]
@@ -333,11 +352,11 @@ def _run_v2_command(app, argv: list[str]) -> int:
             last_signature=previous.last_signature if previous else None,
             last_sent_at=previous.last_sent_at if previous else None,
         )
-        return 1
+        return f"notification failed: {exc}"
     dedup.record(alert_type, last_status=STATUS_SENT, updated_at=now.isoformat(),
                  last_signature=rebalance_date, last_sent_at=now.isoformat())
     print("  notification sent")
-    return 0
+    return None
 
 
 # ------------------------------------------------------------------- backup

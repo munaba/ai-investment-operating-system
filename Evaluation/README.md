@@ -13,7 +13,7 @@ the AI and forex parts of AIOS. The baseline text below is history.
 | **L1 Data** | `Services/stock_service.py`, `news_service.py`, `Repository/external/*`, `Business/idx_market_calendar.py` | 99.9% record lolos validasi skema/rentang, 0 duplikat, 0 gap tak terdeteksi | 99.9% | Validasi DB constraints, gap detection, duplicate scan |
 | **L2 Engine** | `Business/*_engine.py`, `Business/*_policy.py` | 100% cocok dengan hitungan referensi independen (toleransi numerik eksplisit) | 100% | Property-based test dengan 1000 input acak vs referensi independen |
 | **L3 Signals** | `Business/ranking_engine.py`, `Evaluation/abstain_policy.py` | Kalibrasi: Brier score, ECE <= 0.05, reliability diagram vs baseline naif | ECE <= 0.05 | Walk-forward evaluation (DATA TIDAK CUKUP: 80 snapshots, 0 trades) |
-| **L5 Orchestration** | `Orchestration/idx_daily_scheduler.py` | 99%+ job selesai sesuai jadwal, idempoten, aman diulang | 99%+ | Audit `scheduler_job_runs` table, log event counts |
+| **L5 Orchestration** | `main.py v2 rank` (task `v2-rank-idx`) | 99%+ hari bursa IDX punya ranking v2 yang sukses | 99%+ | Hitung `v2_rank_idx` di tabel `scheduler_job_runs` |
 
 ## Baseline (TAHAP 2 — ukur dulu, jangan ubah kode)
 

@@ -35,7 +35,7 @@ Get-ScheduledTask -TaskPath '\AIOS\' | Get-ScheduledTaskInfo      # status dan j
 Get-ScheduledTask -TaskPath '\AIOS\' | Disable-ScheduledTask      # hentikan sementara
 Get-ScheduledTask -TaskPath '\AIOS\' | Enable-ScheduledTask       # aktifkan lagi
 ```
-Log: `%LOCALAPPDATA%\AIOS\jobs\runner.log` (tiap run), `%LOCALAPPDATA%\AIOS\idx_tick.log`, dan `%LOCALAPPDATA%\AIOS\v2_rank.log`.
+Log: `%LOCALAPPDATA%\AIOS\jobs\runner.log` (tiap run), `%LOCALAPPDATA%\AIOS\idx_tick.log`, dan `%LOCALAPPDATA%\AIOS\v2_rank.log`. Riwayat ranking v2 per hari (sukses, gagal, percobaan ke berapa) ada di `python main.py scheduler status --date YYYY-MM-DD` dan di halaman System dashboard.
 
 ## Notes
 - **Jam bursa IDX:** 09:00–16:00 WIB (UTC+7). Task memakai jam lokal Windows, jadi zona waktu Windows harus WIB.
