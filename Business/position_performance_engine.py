@@ -25,10 +25,8 @@ class PositionPerformanceStatistics:
 
 
 class PositionPerformanceEngine:
-    """Reads ``Position.realized_pnl`` and does not look at the status.
-
-    An open position without a sale has a realized result of 0, so it counts as break-even.
-    """
+    """Reads ``Position.realized_pnl``. An open position counts once part of it is sold; before
+    that it has no result yet."""
 
     def __init__(self) -> None:
         """Nothing to set up."""
@@ -49,7 +47,7 @@ class PositionPerformanceEngine:
             elif realized_pnl < 0:
                 losing_positions += 1
                 gross_loss += abs(realized_pnl)
-            else:
+            elif position.status != "open":
                 breakeven_positions += 1
 
         net_profit = gross_profit - gross_loss
