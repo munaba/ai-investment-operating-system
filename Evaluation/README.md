@@ -3,6 +3,9 @@
 ## Purpose
 Mengukur dan meningkatkan akurasi AIOS per lapisan dengan metrik terukur.
 
+L4 (LLM output) and the forex checks were removed in December 2026 together with
+the AI and forex parts of AIOS. The baseline text below is history.
+
 ## Layer Map
 
 | Layer | Komponen | Metrik | Target | Cara Ukur |
