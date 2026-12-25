@@ -1,26 +1,9 @@
-"""IDXMarketCalendar -- Phase D (Proactive IDX Scheduler Routine).
+"""IDXMarketCalendar: IDX trading days and sessions, in Jakarta time.
 
-Timezone + trading-session classification for the Indonesia Stock
-Exchange (Bursa Efek Indonesia / IDX), used exclusively by the Phase D
-scheduler (``Orchestration.idx_daily_scheduler.IDXDailyScheduler``) to
-decide *when* a scheduled job is allowed to run and whether a given
-moment counts as "market open" for fetch/alert gating purposes.
-
-Explicitly OUT of scope:
-
-* This module does NOT gate paper-trading order submission. IDX order
-  submission in ``Business.paper_trading_engine.PaperTradingEngine``
-  is completely unaffected -- Phase D never touches that engine or
-  its pre-trade gates.
-* This module does NOT connect to a broker or exchange calendar feed.
-  It is a *computed, best-effort* session clock, exactly like
-  ``USMarketCalendar`` already is for the US market.
-
-Mirrors ``USMarketCalendar``'s stateless-value-object shape: every
-method is a pure function of its arguments plus this module's
-constants (and, for holidays, an explicitly caller-supplied set --
-see ``KNOWN_LIMITATIONS`` below for why no holiday dates are computed
-here).
+The scheduler uses it to decide whether a day is a trading day. It does not block paper orders.
+Holidays come from fixed tables in this file plus the ``IDX_MARKET_HOLIDAYS`` variable; there is
+no feed from the exchange. A year without a table counts as closed, so add the next table before
+the year starts. ``KNOWN_LIMITATIONS`` lists what is not modeled.
 """
 
 from __future__ import annotations
@@ -29,19 +12,11 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from typing import FrozenSet
 
-#: IANA timezone name for the IDX trading session. A plain string,
-#: constructed lazily via ``IDXMarketCalendar.timezone()``, so that
-#: importing this module works without tzdata.
+#: A plain string, so that importing this module works without tzdata.
 IDX_MARKET_TIMEZONE_NAME: str = "Asia/Jakarta"
 
-#: Best-effort, single (non-Friday-variant) IDX session boundaries,
-#: WIB (Asia/Jakarta, UTC+7, no DST). Public, well-known IDX trading
-#: hours: a pre-opening call-auction window, two regular sessions
-#: split by a midday break, and a short closing-auction window after
-#: Session II. These are the ordinary Monday-Thursday hours; IDX has
-#: historically run a shorter Friday Session I/II and has adjusted
-#: hours during Ramadan -- neither variant is modeled here (see
-#: ``KNOWN_LIMITATIONS``).
+#: Monday to Thursday sessions in WIB (UTC+7, no daylight saving time): pre-opening, two sessions
+#: with a midday break, and a short window after session II.
 PRE_MARKET_OPEN: time = time(8, 45)
 SESSION_1_OPEN: time = time(9, 0)
 SESSION_1_CLOSE: time = time(12, 0)
@@ -49,9 +24,8 @@ SESSION_2_OPEN: time = time(13, 30)
 SESSION_2_CLOSE: time = time(15, 49)
 POST_CLOSE_END: time = time(16, 0)
 
-#: Friday schedule (published BEI trading hours): Session I ends at 11:30
-#: and Session II starts at 14:00 to leave room for Friday prayers. The
-#: opening and closing times are the same as Monday-Thursday.
+#: Friday schedule (published BEI trading hours): Session I ends at 11:30 and Session II starts at
+#: 14:00 to leave room for Friday prayers. Opening and closing times are the same as on other days.
 FRIDAY_SESSION_1_CLOSE: time = time(11, 30)
 FRIDAY_SESSION_2_OPEN: time = time(14, 0)
 
@@ -61,7 +35,6 @@ SESSION_REGULAR: str = "regular"
 SESSION_LUNCH_BREAK: str = "lunch_break"
 SESSION_AFTER_HOURS: str = "after_hours"
 
-#: Explicit, never-silently-dropped limitations of this calendar.
 KNOWN_LIMITATIONS: tuple[str, ...] = (
     "This calendar has NO algorithmic Indonesian public-holiday "
     "calendar -- Indonesian national holidays include lunar/Hijri dates "
@@ -83,12 +56,8 @@ KNOWN_LIMITATIONS: tuple[str, ...] = (
 
 
 def _parse_holiday_env(raw: str) -> FrozenSet[date]:
-    """Parse a comma-separated ``YYYY-MM-DD`` list into a ``frozenset``.
-
-    Malformed entries are skipped (never raise) -- an operator typo in
-    an optional env var must never crash the scheduler; a skipped date
-    simply falls back to "not a holiday" (still correctly rejected by
-    the weekend check if it happens to also be a weekend).
+    """Parse ``YYYY-MM-DD,YYYY-MM-DD``. A malformed entry is skipped: a typo in an optional variable
+    must not stop the scheduler, but that date then counts as a normal day.
     """
     dates: set[date] = set()
     for raw_token in raw.split(","):
@@ -105,70 +74,36 @@ def _parse_holiday_env(raw: str) -> FrozenSet[date]:
 
 @dataclass(frozen=True)
 class IDXMarketCalendar:
-    """Timezone + session policy for the Indonesia Stock Exchange.
+    """Trading days and sessions for a set of ``holiday_dates``.
 
-    Stateless value object -- every method is a pure function of its
-    arguments, this instance's ``holiday_dates``, and this module's
-    constants. Constructing an instance performs no I/O.
-
-    Attributes:
-        timezone_name: IANA timezone name. Defaults to
-            ``IDX_MARKET_TIMEZONE_NAME`` ("Asia/Jakarta").
-        holiday_dates: Caller-supplied set of non-trading dates (IDX
-            holidays / cuti bersama), in addition to weekends. Empty
-            by default -- see ``KNOWN_LIMITATIONS``. Never computed by
-            this class.
+    Use :func:`load_idx_market_calendar` to get the built-in holiday tables. An instance built
+    directly has none.
     """
 
     timezone_name: str = IDX_MARKET_TIMEZONE_NAME
     holiday_dates: FrozenSet[date] = field(default_factory=frozenset)
 
     def timezone(self):
-        """Return the ``zoneinfo.ZoneInfo`` for this calendar's timezone."""
         from zoneinfo import ZoneInfo
 
         return ZoneInfo(self.timezone_name)
 
     def covers_year(self, year: int) -> bool:
-        """Return whether ``year`` has operator-supplied holiday coverage.
+        """Whether the holidays of ``year`` are known.
 
-        ``True`` for 2026 (built-in national holiday table), or for any
-        year the operator has explicitly added holidays for (constructor
-        override or ``IDX_MARKET_HOLIDAYS`` env var). ``False`` for any
-        other year -- the scheduler must refuse to run jobs for that
-        year and alert, because treating its weekdays as trading days
-        risks false-positive ticks on real national holidays.
-
-        2027 is covered through ``IDX_NATIONAL_HOLIDAYS_2027``, which
-        ``load_idx_market_calendar`` always includes. Add the next year's
-        table from the official SKB 3 Menteri and BEI announcements (do
-        not invent dates) before that year starts.
+        ``True`` for 2026 and for any year with at least one date in ``holiday_dates``. To cover
+        a new year, add its table from the official SKB 3 Menteri and BEI announcements. Never
+        guess dates.
         """
         if year == 2026:
             return True
         return any(h.year == year for h in self.holiday_dates)
 
     def is_trading_day(self, day: date) -> bool:
-        """Return whether ``day`` is a trading day: a weekday, not a
-        caller-declared holiday.
+        """Whether ``day`` (a Jakarta date) is a weekday and not a holiday.
 
-        For years outside the 2026 holiday table, returns False (fail-closed)
-        and logs a WARNING, UNLESS the operator has explicitly added that
-        year's holidays via the constructor or IDX_MARKET_HOLIDAYS env var.
-        This prevents the scheduler from assuming weekdays are trading days
-        in uncovered years, which could lead to false-positive ticks on
-        national holidays.
-
-        Args:
-            day: The calendar date to check (naive -- interpreted as a
-                date in this calendar's timezone).
-
-        Returns:
-            ``True`` if ``day`` is Monday-Friday and not present in
-            ``self.holiday_dates``, and either ``day.year == 2026`` OR
-            the operator has explicitly added holidays for that year.
-            ``False`` for years outside 2026 without operator override
-            (fail-closed) and weekends.
+        A year without known holidays returns ``False`` for every day and logs a warning.
+        Otherwise the scheduler would run on national holidays.
         """
         from Core.logger import get_logger
         
@@ -176,15 +111,11 @@ class IDXMarketCalendar:
         if day.weekday() >= 5:  # Saturday=5, Sunday=6
             return False
         
-        # Check if day is in the explicit holiday set first
         if day in self.holiday_dates:
             return False
         
-        # Fail-closed for years outside 2026 holiday table, UNLESS operator
-        # has explicitly provided holidays for that year (detected by checking
-        # if ANY date from that year exists in holiday_dates)
+        # One date in ``holiday_dates`` is enough to count a year as covered.
         if day.year != 2026:
-            # Check if operator provided any holidays for this year
             year_has_holidays = any(h.year == day.year for h in self.holiday_dates)
             if not year_has_holidays:
                 logger.warning(
@@ -197,34 +128,15 @@ class IDXMarketCalendar:
         return True
 
     def to_local(self, moment: datetime) -> datetime:
-        """Convert ``moment`` to this calendar's timezone.
-
-        A naive ``datetime`` is treated as already being local (mirrors
-        ``datetime.astimezone``'s own behavior for naive input), same
-        convention ``USMarketCalendar.session()`` uses.
-        """
+        """Convert ``moment`` to Jakarta time. A naive value is taken as Jakarta time already."""
         return moment.astimezone(self.timezone()) if moment.tzinfo else moment
 
     def local_date(self, moment: datetime) -> date:
-        """Return the IDX-local calendar date for ``moment``.
-
-        This is the "trading date" every Phase D job's idempotency key
-        is scoped to -- never the caller's own (possibly UTC) date.
-        """
+        """The Jakarta date of ``moment``, which can differ from its UTC date."""
         return self.to_local(moment).date()
 
     def session(self, moment: datetime) -> str:
-        """Classify ``moment`` into an IDX trading session.
-
-        Args:
-            moment: A timezone-aware ``datetime`` (a naive one is
-                treated as already local -- see ``to_local``).
-
-        Returns:
-            One of ``SESSION_CLOSED``/``SESSION_PRE_MARKET``/
-            ``SESSION_REGULAR``/``SESSION_LUNCH_BREAK``/
-            ``SESSION_AFTER_HOURS``.
-        """
+        """The session at ``moment``: one of the ``SESSION_*`` values."""
         local = self.to_local(moment)
         if not self.is_trading_day(local.date()):
             return SESSION_CLOSED
@@ -245,26 +157,14 @@ class IDXMarketCalendar:
         return SESSION_CLOSED
 
     def is_market_open(self, moment: datetime) -> bool:
-        """Return whether ``moment`` falls within an active (fetchable)
-        regular trading session.
-
-        Convenience wrapper: ``self.session(moment) == SESSION_REGULAR``.
-        Used by the Phase D scheduler as the single source of truth for
-        "may this tick fetch fresh market data".
-        """
+        """Whether ``moment`` is inside session I or II."""
         return self.session(moment) == SESSION_REGULAR
 
 
-#: Indonesian national public holidays (hari libur nasional) for 2026,
-#: transcribed from the official Joint Decree (SKB) of the Indonesian
-#: Ministry of Manpower / Ministry of Religious Affairs published for
-#: the 2026 calendar year (surat keputusan bersama Menaker + Menag,
-#: announced 2025-10). Lunar/Hijri dates can shift by +/-1 day on the
-#: Government's official sighting (rukyatul hilal) announcement; when
-#: that happens, set ``IDX_MARKET_HOLIDAYS`` in the environment to
-#: override -- env dates are unioned with this table, not replaced.
-#: Weekend dates are included for completeness even though
-#: ``is_trading_day`` already rejects weekends.
+#: Public holidays and cuti bersama of 2026, from the Joint Decree (SKB) of the Ministries of
+#: Manpower and Religious Affairs, announced October 2025. Lunar dates can move by one day when the
+#: government confirms them. Then add the date to ``IDX_MARKET_HOLIDAYS``: it is added to this
+#: table, it does not replace it. Weekend dates are listed only for completeness.
 IDX_NATIONAL_HOLIDAYS_2026: FrozenSet[date] = frozenset(
     {
         date(2026, 1, 1),  # Tahun Baru Masehi
@@ -293,15 +193,12 @@ IDX_NATIONAL_HOLIDAYS_2026: FrozenSet[date] = frozenset(
 )
 
 
-#: IDX non-trading dates for 2027, transcribed from the Joint Decree (SKB)
-#: Menaker/Menag/MenPAN-RB No. 1205/3/2 Tahun 2026 on national holidays and
-#: cuti bersama 2027 (signed 2026-09-15, published by Setneg) and the BEI
-#: trading-holiday announcement Peng-00169/BEI.POP/09-2026 (2026-09-16).
-#: Check: 261 weekdays - 20 weekday holidays = 241 trading days, matching
-#: BEI's published count; March has 15 trading days, trading resumes
-#: Tuesday 2027-03-16 after Idulfitri. Weekend dates are kept for
-#: completeness. Lunar dates may shift on the government's announcement;
-#: use ``IDX_MARKET_HOLIDAYS`` to add a date (it is unioned, not replaced).
+#: IDX non-trading dates for 2027, from the Joint Decree (SKB) Menaker/Menag/MenPAN-RB No. 1205/3/2
+#: Tahun 2026 on national holidays and cuti bersama 2027 (signed 2026-09-15, published by Setneg)
+#: and the BEI announcement Peng-00169/BEI.POP/09-2026 (2026-09-16). Check: 261 weekdays - 20
+#: weekday holidays = 241 trading days, the count BEI published. March has 15 trading days; trading
+#: resumes on Tuesday 2027-03-16 after Idulfitri. Weekend dates are listed only for completeness.
+#: Lunar dates may move: add the new date to ``IDX_MARKET_HOLIDAYS``.
 IDX_NATIONAL_HOLIDAYS_2027: FrozenSet[date] = frozenset(
     {
         date(2027, 1, 1),  # Tahun Baru 2027 Masehi (Jumat)
@@ -336,23 +233,11 @@ IDX_NATIONAL_HOLIDAYS_2027: FrozenSet[date] = frozenset(
 
 
 def load_idx_market_calendar(env_get=None) -> IDXMarketCalendar:
-    """Build an ``IDXMarketCalendar`` reading holiday overrides from
-    the ``IDX_MARKET_HOLIDAYS`` env var (comma-separated ``YYYY-MM-DD``
-    dates), if present.
-
-    The built-in :data:`IDX_NATIONAL_HOLIDAYS_2026` and
-    :data:`IDX_NATIONAL_HOLIDAYS_2027` tables are always applied first, so a missing env var cannot make the scheduler treat
-    a national holiday as an ordinary trading day. Env-supplied dates
-    are unioned on top of it (operator overrides, e.g. cuti bersama).
+    """Build the calendar from the 2026 and 2027 tables plus ``IDX_MARKET_HOLIDAYS``
+    (comma-separated ``YYYY-MM-DD``). The variable can add dates but not remove one.
 
     Args:
-        env_get: Optional ``Callable[[str, str], str]`` (defaults to
-            ``Core.config.config.get_str`` when omitted) -- injected so
-            tests never need to mutate real process env.
-
-    Returns:
-        A fresh ``IDXMarketCalendar`` (never cached/singleton -- a
-        second call after an env change reflects it immediately).
+        env_get: replaces ``config.get_str`` in tests.
     """
     if env_get is None:
         from Core.config import config as _config

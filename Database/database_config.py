@@ -16,33 +16,16 @@ _DEFAULT_URI_MODE: bool = False
 
 @dataclass
 class DatabaseConfig:
-    """Connection and pragma configuration for a database backend.
+    """SQLite connection settings.
 
     Attributes:
-        db_path: Filesystem path to the database file (for file-based
-            backends such as SQLite). Ignored by network-based backends
-            (e.g. a future Cloud SQL/PostgreSQL config would use a
-            connection string instead, via ``extra_pragmas`` or a
-            subclass -- not needed for this stage).
-        timeout: Seconds to wait for a locked database before raising.
-        journal_mode: SQLite journal mode (e.g. ``"WAL"``, ``"DELETE"``).
-            Ignored by backends that don't have this concept.
-        synchronous: SQLite ``synchronous`` pragma value (e.g.
-            ``"NORMAL"``, ``"FULL"``).
-        foreign_keys: Whether to enforce foreign key constraints.
-        extra_pragmas: Additional backend-specific pragmas/options not
-            covered by the named fields above, applied as-is by the
-            concrete backend.
-        uri_mode: SQLite-specific. When ``True``, ``db_path`` is treated
-            as a ``sqlite3`` URI (passed with ``uri=True``) rather than a
-            plain filesystem path. This is the supported way to opt into
-            a shared-cache in-memory database (e.g.
-            ``db_path="file::memory:?cache=shared"``) so that multiple
-            threads see the same data. Bare ``":memory:"`` is intentionally
-            rejected without this flag -- see
-            :class:`Database.sqlite_database.SQLiteDatabase` and
-            ``Database/ARCHITECTURE.md`` for why. Ignored by backends
-            that don't have this concept.
+        timeout: Seconds to wait for a locked database.
+        journal_mode: SQLite journal mode, for example ``"WAL"``.
+        synchronous: SQLite ``synchronous`` pragma, for example ``"NORMAL"``.
+        foreign_keys: Whether SQLite enforces foreign keys.
+        extra_pragmas: More pragmas, by name. ``SQLiteDatabase`` allows a fixed list.
+        uri_mode: Read ``db_path`` as an SQLite URI. Needed to share an in-memory
+            database between threads: ``"file::memory:?cache=shared"``.
     """
 
     db_path: Path = field(default_factory=lambda: Path(_DEFAULT_DB_PATH))
@@ -55,18 +38,7 @@ class DatabaseConfig:
 
     @classmethod
     def from_env(cls) -> "DatabaseConfig":
-        """Build a :class:`DatabaseConfig` from environment variables.
-
-        Reads ``DB_PATH``, ``DB_TIMEOUT``, ``DB_JOURNAL_MODE``,
-        ``DB_SYNCHRONOUS``, and ``DB_FOREIGN_KEYS`` via ``Core.config``,
-        falling back to this class's defaults for any variable that is
-        not set. Never raises for missing variables (mirrors how
-        ``Core.request_defaults`` values are consumed elsewhere in this
-        framework).
-
-        Returns:
-            A populated :class:`DatabaseConfig`.
-        """
+        """Read the ``DB_*`` settings; a missing one uses the default."""
         return cls(
             db_path=Path(config.get_str("DB_PATH", _DEFAULT_DB_PATH)),
             timeout=config.get_float("DB_TIMEOUT", _DEFAULT_TIMEOUT),

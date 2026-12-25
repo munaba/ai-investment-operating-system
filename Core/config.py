@@ -15,14 +15,10 @@ _FALSY_VALUES: frozenset[str] = frozenset({"0", "false", "no", "off", "n"})
  
  
 class Config:
-    """Thread-safe singleton for reading application configuration.
- 
-    The class loads variables from a ``.env`` file the first time it is
-    instantiated (subsequent instantiations return the same instance and do
-    not reload the file unless :meth:`reload` is called explicitly).
- 
-    Attributes:
-        env_file: Path to the ``.env`` file that was loaded.
+    """Reads settings from the environment and the ``.env`` file. There is one shared instance, so
+    ``env_file`` only counts the first time.
+
+    A variable that is already set in the environment wins over ``.env``, until ``reload()``.
     """
  
     _instance: Optional["Config"] = None
@@ -30,15 +26,6 @@ class Config:
     _initialized: bool = False
  
     def __new__(cls, env_file: str = ".env") -> "Config":
-        """Create or return the existing singleton instance.
- 
-        Args:
-            env_file: Path to the ``.env`` file to load. Only used the first
-                time the singleton is created.
- 
-        Returns:
-            The single shared ``Config`` instance.
-        """
         if cls._instance is None:
             with cls._lock:
                 if cls._instance is None:
@@ -46,11 +33,6 @@ class Config:
         return cls._instance
  
     def __init__(self, env_file: str = ".env") -> None:
-        """Initialize the singleton exactly once.
- 
-        Args:
-            env_file: Path to the ``.env`` file to load.
-        """
         if self._initialized:
             return
         self.env_file: Path = Path(env_file)
@@ -58,67 +40,30 @@ class Config:
         self._initialized = True
  
     def _load_environment(self) -> None:
-        """Load environment variables from the configured ``.env`` file.
- 
-        If the file does not exist at ``self.env_file``, ``python-dotenv``
-        still attempts its default search (current directory and parents),
-        so the application can run using variables already present in the
-        OS environment (e.g. in production/containers).
-        """
+        """Without a ``.env`` in the working directory, python-dotenv searches from this file's
+        folder upward, so the project's own ``.env`` is still found."""
         if self.env_file.exists():
             load_dotenv(dotenv_path=self.env_file, override=False)
         else:
             load_dotenv(override=False)
  
     def reload(self) -> None:
-        """Force a reload of the ``.env`` file, overriding existing values."""
+        """Read ``.env`` again. This time the file wins over variables that are already set."""
         if self.env_file.exists():
             load_dotenv(dotenv_path=self.env_file, override=True)
         else:
             load_dotenv(override=True)
  
     def get(self, key: str, default: Any = None) -> Any:
-        """Get a raw (string) configuration value.
- 
-        Args:
-            key: Name of the environment variable.
-            default: Value returned if the key is not set.
- 
-        Returns:
-            The raw string value from the environment, or ``default``.
-        """
         return os.getenv(key, default)
  
     def get_str(self, key: str, default: Optional[str] = None) -> Optional[str]:
-        """Get a configuration value as a string.
- 
-        Args:
-            key: Name of the environment variable.
-            default: Value returned if the key is not set.
- 
-        Returns:
-            The value as a string, or ``default`` if not set.
-        """
         value = os.getenv(key)
         return value if value is not None else default
  
     def get_bool(self, key: str, default: bool = False) -> bool:
-        """Get a configuration value as a boolean.
- 
-        Accepts (case-insensitive): ``1/0``, ``true/false``, ``yes/no``,
-        ``on/off``, ``y/n``.
- 
-        Args:
-            key: Name of the environment variable.
-            default: Value returned if the key is not set.
- 
-        Returns:
-            The parsed boolean value, or ``default`` if not set.
- 
-        Raises:
-            ConfigurationError: If the value is set but is not a recognized
-                boolean string.
-        """
+        """Accepts 1/0, true/false, yes/no, on/off and y/n in any case. Anything else raises
+        ``ConfigurationError``, also an empty value."""
         value = os.getenv(key)
         if value is None:
             return default
@@ -133,18 +78,7 @@ class Config:
         )
  
     def get_int(self, key: str, default: int = 0) -> int:
-        """Get a configuration value as an integer.
- 
-        Args:
-            key: Name of the environment variable.
-            default: Value returned if the key is not set.
- 
-        Returns:
-            The parsed integer value, or ``default`` if not set.
- 
-        Raises:
-            ConfigurationError: If the value is set but is not a valid integer.
-        """
+        """Raises ``ConfigurationError`` when the value is set but not an integer, or empty."""
         value = os.getenv(key)
         if value is None:
             return default
@@ -156,18 +90,7 @@ class Config:
             ) from exc
  
     def get_float(self, key: str, default: float = 0.0) -> float:
-        """Get a configuration value as a float.
- 
-        Args:
-            key: Name of the environment variable.
-            default: Value returned if the key is not set.
- 
-        Returns:
-            The parsed float value, or ``default`` if not set.
- 
-        Raises:
-            ConfigurationError: If the value is set but is not a finite number.
-        """
+        """Like ``get_int``. ``nan`` and ``inf`` are errors too."""
         value = os.getenv(key)
         if value is None:
             return default
@@ -182,17 +105,7 @@ class Config:
             ) from exc
 
     def as_dict(self, keys: List[str]) -> Dict[str, Optional[str]]:
-        """Return a snapshot of selected configuration values as a dict.
- 
-        Useful for debugging/logging (be careful not to log secrets).
- 
-        Args:
-            keys: List of environment variable names to include.
- 
-        Returns:
-            A dictionary mapping each key to its current raw string value
-            (or ``None`` if not set).
-        """
+        """The raw values, ``None`` when unset. Do not use it to log secrets."""
         return {key: os.getenv(key) for key in keys}
  
 config: Config = Config()

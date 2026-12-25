@@ -5,31 +5,12 @@ from typing import List, Optional
 from Database.models import RiskLimits
 from Repository.persistence.base_persistence_repository import BasePersistenceRepository
 
-#: The one and only row this repository ever reads or writes. Personal
-#: risk limits are singular for the whole person/account, not
-#: per-symbol or per-account -- mirrors why there is exactly one
-#: ``RiskLimits`` row rather than a table keyed some other way.
+#: The limits belong to the person, not to a symbol or an account, so there is only one row.
 _DEFAULT_ROW_ID = "default"
 
 
 class RiskLimitsRepository(BasePersistenceRepository):
-    """Persists and retrieves the single ``risk_limits`` row (Phase C --
-    "Personal Risk Ledger").
-
-    PERSISTENCE ONLY, mirroring ``DecisionBriefRepository``: stores and
-    retrieves exactly what the caller supplies. Never computes a
-    limit, never validates a trade against it, never decides whether a
-    decision is allowed -- that is
-    ``Business.risk_ledger_policy.RiskLedgerPolicy``'s job, one layer
-    up, in ``Services.journal_service.JournalService``.
-
-    Mutable singleton row (unlike ``DecisionBriefRepository``/
-    ``SnapshotRepository``'s append-only design): ``save()`` is an
-    upsert against the fixed ``id='default'`` row, mirroring
-    ``AccountRepository.update_balances``'s "one row, updated in
-    place" shape. Restart-safe: a saved row survives a fresh
-    repository instance over the same on-disk database file.
-    """
+    """The personal risk limits, in one row. ``RiskLedgerPolicy`` applies them."""
 
     def save(
         self,
@@ -42,41 +23,19 @@ class RiskLimitsRepository(BasePersistenceRepository):
         updated_at: str,
         allowed_symbols: Optional[List[str]] = None,
     ) -> RiskLimits:
-        """Create or overwrite the single ``risk_limits`` row.
+        """Create or overwrite the row.
 
         Args:
-            reference_capital: The capital base ``max_risk_per_trade_percent``
-                is evaluated against. Real, caller-supplied -- never
-                read off a live ``Account.equity``.
-            max_risk_per_trade_percent: Max fraction of
-                ``reference_capital`` a single TAKE's
-                ``DecisionBrief.risk_amount`` may consume.
-            max_daily_loss: Max cumulative realized-loss dollars
-                allowed in one calendar day before further TAKEs are
-                rejected.
-            max_trades_per_day: Max number of ACCEPTED TAKE decisions
-                allowed in one calendar day.
-            loss_streak_cooldown: Number of consecutive realized
-                losses that, once reached, blocks further TAKEs.
-            updated_at: ISO-8601 timestamp of this save. Required,
-                caller-supplied -- this repository does not
-                auto-generate it.
-            allowed_symbols: Optional allowlist of symbols a TAKE may
-                target. ``None``/empty means no restriction.
-
-        Returns:
-            The saved :class:`Database.models.RiskLimits`.
-
-        Raises:
-            RepositoryError: If the underlying statement fails.
+            reference_capital: Fixed amount that the percentage is taken from, not the live equity.
+            max_risk_per_trade_percent: ``2`` means 2%.
+            max_daily_loss: Realized loss per day, in money. A day is a UTC day.
+            max_trades_per_day: Accepted ``TAKE`` decisions per UTC day.
+            loss_streak_cooldown: Losses in a row that block further ``TAKE`` decisions. 0 turns it
+                off.
+            allowed_symbols: ``None`` or empty allows every symbol.
         """
         allowed_symbols_text = ",".join(s.upper() for s in allowed_symbols) if allowed_symbols else None
 
-        # Explicit "does the singleton row already exist" check rather
-        # than a SQL upsert, mirroring this codebase's existing
-        # mutable-row convention (see ``AccountRepository.create`` vs.
-        # ``update_balances``: two distinct statements, never a single
-        # ``ON CONFLICT`` clause).
         if self.get_current() is None:
             self._execute(
                 """
@@ -132,12 +91,7 @@ class RiskLimitsRepository(BasePersistenceRepository):
         )
 
     def get_current(self) -> Optional[RiskLimits]:
-        """Return the current ``risk_limits`` row, or ``None`` if no
-        limits have ever been saved.
-
-        Raises:
-            RepositoryError: If the underlying statement fails.
-        """
+        """``None`` until limits are saved. Every ``TAKE`` is rejected until then."""
         result = self._execute(
             "SELECT * FROM risk_limits WHERE id = ?",
             (_DEFAULT_ROW_ID,),

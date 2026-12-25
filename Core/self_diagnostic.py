@@ -1,12 +1,11 @@
-from __future__ import annotations
+"""Doctor checks: age of the newest ranking, account bookkeeping, Telegram settings.
 
-"""Activation 12 read-only self-diagnostic aggregation.
-
-Reuses the existing doctor checks, repositories, reconciliation engine,
-notification configuration, and tool registry. This module only observes
-state; it never repairs, executes trades, sends notifications, or runs
-migrations.
+They report and never repair. The account check needs the repositories, so it opens the database
+with the normal read-write connection. It only does so when the file exists, because connecting
+creates a missing file.
 """
+
+from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -27,7 +26,7 @@ from Core.config import config
 
 @dataclass(frozen=True)
 class SelfDiagnosticPolicy:
-    """Small explicit policies used by the diagnostic only."""
+    """A ranking older than ``stale_after_hours`` is BLOCKED."""
 
     stale_after_hours: float = 24.0
 
@@ -162,7 +161,7 @@ def _check_account_reconciliation(db_config: DatabaseConfig) -> Section:
                     detail += "; not-verifiable: " + "; ".join(result.not_verifiable)
                 checks.append(CheckResult(account.account_id, BLOCKED, detail))
         return Section(name="Account Reconciliation", checks=checks)
-    except Exception as exc:  # diagnostic boundary: report, never repair
+    except Exception as exc:  # report, never repair
         return Section(
             name="Account Reconciliation",
             checks=[CheckResult("Accounts", BLOCKED, f"reconciliation check failed: {exc}")],
@@ -198,7 +197,7 @@ def _check_notification_health() -> Section:
 
 
 def run_self_diagnostic(db_config: Optional[DatabaseConfig] = None) -> List[Section]:
-    """Return Activation 12 diagnostic sections without mutating state."""
+    """The sections that ``Core.doctor`` adds at the end of its report."""
     db_config = db_config or DatabaseConfig.from_env()
     return [
         _check_data_freshness(db_config),

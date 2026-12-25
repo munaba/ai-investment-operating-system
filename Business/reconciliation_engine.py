@@ -1,114 +1,7 @@
-"""ReconciliationEngine -- Activation 3.9 STEP 2.
+"""ReconciliationEngine: do the stored orders, trades, cash and positions of an account agree?
 
-Read-only consistency checker over the four already-LOCKED production
-entities the Activation 3.9 STEP 1 audit confirmed exist and work:
-``Order``, ``Trade``, ``Account`` (cash), ``Position``. Answers exactly
-one question per account: ``CONSISTENT`` or ``INCONSISTENT``, with the
-specific invariant(s) that failed listed alongside.
-
-Scope (LOCKED for this Activation, per the STEP 2 brief):
-
-* reads through ``OrderRepository``/``TradeRepository``/
-  ``AccountRepository``/``PositionRepository`` ONLY, and only via
-  methods that already existed before this Activation
-  (``get_by_id``/``list_by_account``/``list_all``/
-  ``get_open_position``);
-* NEVER calls ``create``/``update``/``update_balances``/
-  ``update_status``/``record_fill`` or any other write method on any
-  repository -- see "READ-ONLY GUARANTEE" below;
-* NEVER calls ``PaperTradingEngine.submit_order()`` or any other
-  Service that could write;
-* performs no repair, no auto-correction, no compensating write of
-  any kind. A caller that wants to *fix* an inconsistency must do so
-  through the existing, already-LOCKED production pipeline
-  (``PaperTradingEngine``) -- this engine only ever reports.
-
-READ-ONLY GUARANTEE: every method on this class is built exclusively
-from ``self._<repo>.get_*``/``list_*`` calls. Grep for ``.create(``,
-``.update(``, ``.update_balances(``, ``.update_status(``,
-``.record_fill(`` against ``self._order_repository`` /
-``self._trade_repository`` / ``self._account_repository`` /
-``self._position_repository`` in this module returns zero matches --
-that is a structural property of this file, not just documentation.
-
-Invariants checked by ``reconcile_account()`` (formulas taken verbatim
-from the Activation 3.9 STEP 1 audit, sections 3-4 -- NOT
-re-derived, NOT changed):
-
-1.  Order <-> Trade -- for every ``Order`` with ``status == "FILLED"``,
-    exactly one ``Trade`` exists for that ``order_id``, and
-    ``Order.filled_price``/``filled_quantity``/``filled_at`` equal
-    that ``Trade``'s ``fill_price``/``quantity``/``executed_at``
-    exactly. For every ``Order`` with a non-``FILLED`` status, no
-    ``Trade`` is assumed or fabricated -- this engine only flags the
-    case where a non-FILLED order unexpectedly *does* have a Trade
-    (which the current state machine should never produce); it never
-    invents a requirement that a non-FILLED order lack one for some
-    other reason.
-
-2.  Trade <-> Cash -- replays every ``Trade`` for the account, in
-    ``trade_id`` order, against the BUY/SELL cash formula documented
-    in ``Business.account_balance_service`` (``compute_buy_required_cash``
-    for BUY, ``gross_value - fee - tax`` for SELL), starting from a
-    caller-supplied ``starting_cash`` anchor, and compares the result
-    to the account's current persisted ``cash``. Uses ``Trade.fee``/
-    ``Trade.tax`` exactly as persisted -- never recomputed from
-    ``ExecutionPolicy``. If ``starting_cash`` is not supplied, this
-    invariant cannot be checked (see "PORTFOLIO / CASH-HISTORY
-    LIMITATION" below) and is reported under ``not_verifiable``
-    instead of silently skipped or force-passed.
-
-3.  Trade <-> Position -- replays every ``Trade`` for the account, per
-    symbol, in ``trade_id`` order, from an empty starting position
-    (no anchor needed -- a symbol's position history always starts
-    from "no position" the very first time it is ever traded),
-    against the exact BUY-merge / SELL-reduce / realized_pnl /
-    net-performance-after-fee formulas in
-    ``Business.position_manager.PositionManager``, and compares the
-    replayed final ``quantity``/``average_price``/``realized_pnl``/
-    ``buy_fee_accumulated``/``status`` to the currently persisted
-    ``Position`` row for that symbol (the OPEN one if present, else
-    the most recently created CLOSED one).
-
-4.  Portfolio state sanity -- ``Account.cash`` is not negative, no
-    ``Position.quantity`` is negative, and ``status`` agrees with
-    ``quantity`` (``quantity == 0`` implies ``status == "closed"``;
-    ``quantity > 0`` implies ``status == "open"``). This is the
-    on-demand, non-persisted portfolio check the STEP 2 brief asks
-    for in place of a ``PortfolioSnapshot`` that does not exist (see
-    limitation below) -- computed fresh from ``Account``/``Position``
-    every call, never stored.
-
-PORTFOLIO / CASH-HISTORY LIMITATION (explicit, per STEP 2 brief
-section 5 -- reported, not worked around): this codebase persists no
-portfolio snapshot and no cash-history/audit-trail table (the
-Activation 3.9 STEP 1 audit confirmed both are GAPs). ``Account.cash``
-is a single mutable current value -- once a trade updates it, the cash
-value that existed immediately *before* that trade is gone forever
-unless a caller captured it externally. Consequently:
-
-* full trade-history cash reconciliation (invariant 2 above) is only
-  checkable when the caller supplies the account's true starting cash
-  (e.g. a value captured immediately after account creation, before
-  any trade). This engine does NOT invent, estimate, or back-compute
-  that anchor from ``account.cash`` minus the replayed deltas -- doing
-  so would make the check vacuously pass by construction (comparing a
-  derived number to itself) rather than genuinely verifying anything;
-* true portfolio *valuation* (mark-to-market equity using a live
-  market price) is out of scope for the same reason
-  ``AccountBalanceService`` never computes ``equity`` itself (see that
-  module's docstring, Activation 3.5 STEP 1): no price feed is wired
-  to this engine, and none should be added here -- that is a
-  different Activation's scope, not this one's.
-
-Both limitations are reported verbatim in
-``ReconciliationResult.not_verifiable`` on every call -- never
-silently dropped, never forced to ``CONSISTENT``.
-
-Repository dependency (LOCKED, additive-only): ``OrderRepository``,
-``TradeRepository``, ``AccountRepository``, ``PositionRepository`` --
-the same four already-production repositories audited in Activation
-3.9 STEP 1. No new repository, no new Service, no Skill, no Tool.
+It only reports. It never writes and never repairs. What it cannot check is listed in
+``not_verifiable``, for example cash without a known starting amount.
 """
 
 from __future__ import annotations
@@ -122,12 +15,6 @@ from Repository.persistence.order_repository import OrderRepository
 from Repository.persistence.position_repository import PositionRepository
 from Repository.persistence.trade_repository import TradeRepository
 
-#: Trade actions this engine's replay logic understands. Mirrors
-#: ``Business.account_balance_service._VALID_ACTIONS`` /
-#: ``Business.position_manager._VALID_ACTIONS`` -- kept as a separate
-#: local tuple rather than importing a private name from either
-#: module, same convention every other Sprint 4 / Activation module in
-#: this codebase already follows.
 _BUY = "BUY"
 _SELL = "SELL"
 
@@ -135,18 +22,11 @@ _STATUS_FILLED = "FILLED"
 _STATUS_OPEN = "open"
 _STATUS_CLOSED = "closed"
 
-#: Floating point comparisons throughout this module use this
-#: tolerance rather than ``==``, since every quantity/price/cash value
-#: flowing through this engine is a Python ``float`` accumulated
-#: through the same arithmetic ``AccountBalanceService``/
-#: ``PositionManager`` already perform. Deliberately tiny -- this is
-#: for float representation noise only, not a business rounding rule
-#: (no rounding rule exists anywhere else in this codebase either).
+#: Allowed difference for float noise, absolute, in shares or account currency. Too small for large
+#: amounts: near 100 million rupiah one float step is 1.5e-8, so a cash replay with fractional
+#: prices can report a false mismatch.
 _EPSILON = 1e-9
 
-#: Text used verbatim for both cash-history limitations documented in
-#: the module docstring, so ``not_verifiable`` entries are consistent
-#: and grep-able across every call site/test.
 NOT_VERIFIABLE_CASH_HISTORY = (
     "Trade<->Cash full-history reconciliation: NOT VERIFIABLE WITH CURRENT "
     "PERSISTED STATE -- no persisted starting-cash/cash-history table exists "
@@ -167,16 +47,8 @@ NOT_VERIFIABLE_PORTFOLIO_VALUATION = (
 
 @dataclass
 class ReconciliationResult:
-    """Outcome of one ``ReconciliationEngine.reconcile_account()`` call.
-
-    ``consistent`` / ``status`` answer the STEP 2 brief's required
-    binary question directly. ``violations`` lists every invariant
-    that failed (empty iff ``consistent`` is ``True``).
-    ``not_verifiable`` lists invariants this engine could not check at
-    all given currently persisted state (see module docstring's
-    "PORTFOLIO / CASH-HISTORY LIMITATION") -- these never count as
-    violations and never flip ``consistent`` to ``False`` by
-    themselves.
+    """``violations`` lists what disagrees. ``not_verifiable`` lists what could not be checked and
+    does not make the account inconsistent.
     """
 
     consistent: bool
@@ -185,20 +57,11 @@ class ReconciliationResult:
 
     @property
     def status(self) -> str:
-        """``"CONSISTENT"`` or ``"INCONSISTENT"`` -- the STEP 2 brief's
-        exact required vocabulary."""
         return "CONSISTENT" if self.consistent else "INCONSISTENT"
 
 
 class ReconciliationEngine:
-    """Read-only Order/Trade/Cash/Position/Portfolio consistency checker.
-
-    Depends on ``OrderRepository``/``TradeRepository``/
-    ``AccountRepository``/``PositionRepository`` only -- no other
-    Repository, no Service, no Skill, no Tool. Never opens a
-    transaction, never writes. See module docstring's "READ-ONLY
-    GUARANTEE".
-    """
+    """Replays the trades of one account and compares the outcome with what is stored."""
 
     def __init__(
         self,
@@ -207,16 +70,6 @@ class ReconciliationEngine:
         account_repository: AccountRepository,
         position_repository: PositionRepository,
     ) -> None:
-        """Initialize the engine.
-
-        Args:
-            order_repository: Read-only source for ``Order`` rows.
-            trade_repository: Read-only source for ``Trade`` rows.
-            account_repository: Read-only source for the ``Account``
-                (cash) row.
-            position_repository: Read-only source for ``Position``
-                rows.
-        """
         self._order_repository = order_repository
         self._trade_repository = trade_repository
         self._account_repository = account_repository
@@ -225,22 +78,18 @@ class ReconciliationEngine:
     def reconcile_account(
         self, account_id: str, starting_cash: Optional[float] = None
     ) -> ReconciliationResult:
-        """Check every invariant documented in the module docstring for
-        a single account.
+        """Run all checks for one account.
+
+        * Every FILLED order has exactly one trade with the same price, quantity and time, and no
+          other order has a trade.
+        * The trades, replayed from ``starting_cash``, lead to the stored cash.
+        * The trades of each symbol lead to its latest stored position.
+        * Cash and quantities are not negative, and the status of a position fits its quantity.
 
         Args:
-            account_id: The account to reconcile.
-            starting_cash: The account's true cash value immediately
-                after creation, before any trade. Optional -- when
-                omitted, the Trade<->Cash invariant is reported under
-                ``not_verifiable`` instead of checked (see module
-                docstring's "PORTFOLIO / CASH-HISTORY LIMITATION").
-                Never inferred or back-computed by this method.
-
-        Returns:
-            A :class:`ReconciliationResult`. ``consistent`` is
-            ``True`` iff ``violations`` is empty -- ``not_verifiable``
-            entries never affect it.
+            starting_cash: cash of the account before its first trade. Without it the cash check
+                is skipped and reported in ``not_verifiable``. Never derive it from the current
+                cash: the check would then always pass.
         """
         violations: List[str] = []
         not_verifiable: List[str] = []
@@ -267,7 +116,7 @@ class ReconciliationEngine:
             not_verifiable=not_verifiable,
         )
 
-    # -- invariant 1: Order <-> Trade --------------------------------
+    # -- orders and trades --
 
     @staticmethod
     def _check_order_trade(orders, trades, violations: List[str]) -> None:
@@ -307,7 +156,7 @@ class ReconciliationEngine:
                         f"unexpectedly has {len(order_trades)} trade(s)"
                     )
 
-    # -- invariant 2: Trade <-> Cash ----------------------------------
+    # -- trades and cash --
 
     @staticmethod
     def _check_trade_cash(
@@ -340,7 +189,7 @@ class ReconciliationEngine:
                 f"(replayed from starting_cash {starting_cash!r} over {len(trades)} trade(s))"
             )
 
-    # -- invariant 3: Trade <-> Position --------------------------------
+    # -- trades and positions --
 
     @staticmethod
     def _check_trade_position(
@@ -361,12 +210,8 @@ class ReconciliationEngine:
                     )
                 continue
 
-            # ``position_id`` is a repository-generated, ascending
-            # surrogate integer (see Database.models.Position) -- the
-            # highest one for this symbol is either the current OPEN
-            # position, or, if none is open, the most recently CLOSED
-            # one. Mirrors PositionManager's own "get_open_position
-            # only ever sees the latest cycle" behavior.
+            # A symbol gets a new row each time it is bought again after a full sale, so the highest
+            # id is the open position or the one closed last.
             current = max(symbol_positions, key=lambda p: p.position_id)
 
             if replayed is None:
@@ -401,7 +246,7 @@ class ReconciliationEngine:
                     f"'{current.status}' != replayed '{replayed['status']}'"
                 )
 
-    # -- invariant 4: portfolio state sanity -----------------------------
+    # -- state of the account --
 
     @staticmethod
     def _check_portfolio_state(

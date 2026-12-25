@@ -1,3 +1,8 @@
+"""DecisionPolicy: a fixed table from BUY, HOLD or SELL to permissions, size and risk level.
+
+``TradeAttributionEngine`` uses it, and only for the risk level.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -6,23 +11,13 @@ from Core.exceptions import AgentError
 
 
 class DecisionPolicyError(AgentError):
-    """Raised when DecisionPolicy.apply() encounters an unexpected failure.
-
-    Mirrors the existing exception hierarchy (AgentError) used elsewhere
-    in the codebase, rather than deriving from the bare Exception class.
-    """
+    """Raised for a decision without an ``action``, or with an action outside the table."""
     pass
 
 
 @dataclass(frozen=True)
 class DecisionPolicyResult:
-    """Immutable result of DecisionPolicy.apply().
-
-    Stage L20A is intentionally minimal: a deterministic action -> policy
-    mapping that translates a Decision's action into concrete entry/exit
-    permissions, position sizing, and risk level. No history, no
-    persistence, no reference back to whatever produced the decision.
-    """
+    """The table row of one action, plus the confidence of the decision."""
     action: str
     confidence: float
     position_size: float
@@ -33,26 +28,9 @@ class DecisionPolicyResult:
 
 
 class DecisionPolicy:
-    """Pure, stateless component that maps a Decision to a DecisionPolicyResult.
+    """Stateless, so one instance can be shared."""
 
-    Design constraints (Stage L20A):
-        - Stateless: no instance attributes, safe to reuse across calls.
-        - Deterministic: same decision always produces the same result.
-        - No LLM calls.
-        - No Provider dependency.
-        - No Database dependency.
-        - No Runtime dependency.
-        - No Memory dependency.
-        - No Service dependency.
-
-    DecisionPolicy never constructs, imports, or references any of the
-    above, and does not import composition_root. It receives a plain
-    ``decision`` object (with ``action`` and ``confidence`` attributes)
-    and returns a ``DecisionPolicyResult``. ``TradeAttributionEngine`` uses it.
-    """
-
-    # Read-only lookup table (never mutated). Not annotated ClassVar because
-    # this module deliberately imports nothing (checked by its sprint tests).
+    # Read-only: never changed after import.
     _POLICIES = {  # noqa: RUF012
         "BUY": {
             "allow_entry": True,

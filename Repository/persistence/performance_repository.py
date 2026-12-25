@@ -7,86 +7,22 @@ from Repository.persistence.base_persistence_repository import BasePersistenceRe
 
 
 class PerformanceRepository(BasePersistenceRepository):
-    """Read-only query layer over the data needed for performance
-    analysis -- Trades, Positions, Accounts, and RankingSnapshots.
-
-    Sprint 6 STEP 1 scope: QUERY ONLY. This repository exists purely
-    so a later Sprint 6 STEP can read the raw rows it needs to compute
-    performance statistics. It does NOT:
-
-    * filter, group, or sort for any business reason (its four methods
-      each return the entire table, in a fixed, structural order),
-    * aggregate anything,
-    * compute win rate, expectancy, drawdown, or any other statistic,
-    * create, insert, update, or delete anything.
-
-    All of the above is business logic reserved for STEP 2 onward
-    (e.g. a future ``PerformanceAnalysisService``), which is expected
-    to call this repository's methods and do its own filtering/
-    grouping/aggregation over the results.
-
-    Uses only the models already established by prior Sprints --
-    ``Trade``/``Position``/``Account`` (Sprint 4) and
-    ``RankingSnapshot`` (Sprint 5 STEP 3). No new model is introduced
-    here.
-
-    Mirrors ``TradeRepository``/``AccountRepository``/
-    ``PositionRepository``/``SnapshotRepository`` exactly: depends only
-    on ``DatabaseManager`` via ``BasePersistenceRepository``, issuing
-    its own SQL through ``_execute`` and translating each row via a
-    private ``_row_to_*`` helper -- never a generic CRUD base.
-    """
+    """Read-only: every trade, position, account and ranking snapshot."""
 
     def get_all_trades(self) -> List[Trade]:
-        """Return every trade, ordered by ``executed_at`` ascending.
-
-        ``executed_at`` is the business timestamp of when a trade
-        executed (see ``Database.models.Trade``), which is the
-        chronological order a performance analysis needs -- unlike
-        ``TradeRepository.list_all``'s ``trade_id`` ordering, which is
-        purely a persistence-insertion order.
-
-        Returns an empty list if the table has no rows.
-
-        Raises:
-            RepositoryError: If the underlying statement fails.
-        """
+        """In the order the trades happened (``executed_at``), not the order they were stored."""
         result = self._execute("SELECT * FROM trades ORDER BY executed_at ASC")
         return [self._row_to_trade(row) for row in result.rows]
 
     def get_all_positions(self) -> List[Position]:
-        """Return every position, ordered by ``position_id`` ascending.
-
-        Returns an empty list if the table has no rows.
-
-        Raises:
-            RepositoryError: If the underlying statement fails.
-        """
         result = self._execute("SELECT * FROM positions ORDER BY position_id ASC")
         return [self._row_to_position(row) for row in result.rows]
 
     def get_all_accounts(self) -> List[Account]:
-        """Return every account, ordered by ``account_id`` ascending.
-
-        Returns an empty list if the table has no rows. In practice
-        there is usually only one account, but this method makes no
-        assumption about that.
-
-        Raises:
-            RepositoryError: If the underlying statement fails.
-        """
         result = self._execute("SELECT * FROM accounts ORDER BY account_id ASC")
         return [self._row_to_account(row) for row in result.rows]
 
     def get_all_snapshots(self) -> List[RankingSnapshot]:
-        """Return every ranking snapshot, ordered by ``snapshot_id``
-        ascending.
-
-        Returns an empty list if the table has no rows.
-
-        Raises:
-            RepositoryError: If the underlying statement fails.
-        """
         result = self._execute("SELECT * FROM ranking_snapshots ORDER BY snapshot_id ASC")
         return [self._row_to_snapshot(row) for row in result.rows]
 
@@ -136,11 +72,7 @@ class PerformanceRepository(BasePersistenceRepository):
 
     @staticmethod
     def _row_to_snapshot(row) -> RankingSnapshot:
-        # Activation 2.7: ranking_snapshots (migration version=11)
-        # gained status/score/score_breakdown_json/evidence_summary/
-        # error_message columns. Read defensively (a database only
-        # migrated through version=10 still has the narrower shape)
-        # rather than assuming every deployment is already on v11.
+        # Five of these columns do not exist before migration 11.
         keys = row.keys() if hasattr(row, "keys") else {}
         return RankingSnapshot(
             snapshot_id=row["snapshot_id"],

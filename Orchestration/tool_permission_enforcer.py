@@ -1,18 +1,8 @@
-"""Standalone Activation 12 permission enforcement boundary.
+"""Checks the permission a Tool declares before the Tool runs.
 
-Kept separate from locked ToolDescriptor/BaseTool/BaseSkill/Executor surfaces.
-The boundary evaluates a declared tool permission before execution; existing
-legacy tools without a declaration are treated as READ_ONLY for compatibility.
-
-Activation 12.4b: ``authorize_tool`` now also accepts an optional
-``Orchestration.permission_context.PermissionContext`` so that
-``Orchestration.permissioned_tool.PermissionedTool.execute`` -- which calls
-``authorize_tool(self._wrapped_tool, self._permission_context)`` -- can
-delegate to this enforcer without a ``TypeError``. The permission context is
-fail-closed: PAPER_EXECUTION, LIVE_EXECUTION, and DESTRUCTIVE_ADMIN are all
-denied unless a context is supplied AND that context explicitly grants the
-matching capability. READ_ONLY remains always allowed, with or without a
-context, preserving Activation 12.2 behavior.
+A Tool without a ``permission`` attribute counts as read-only and is always allowed, so a
+Tool that can change something must declare one. Every other permission is denied unless a
+``PermissionContext`` grants it.
 """
 
 from __future__ import annotations
@@ -25,7 +15,7 @@ from Orchestration.tool_permission import ToolPermission
 
 
 class ToolPermissionDenied(AgentError):
-    """Raised when a tool permission is not allowed by the current boundary."""
+    """Raised when the permission of a Tool is not granted."""
 
 
 def permission_for_tool(tool: Any) -> ToolPermission:
@@ -37,23 +27,9 @@ def authorize_tool(
     tool: Any,
     permission_context: Optional[PermissionContext] = None,
 ) -> ToolPermission:
-    """Authorize ``tool``'s declared permission under ``permission_context``.
+    """Return the permission of ``tool``, or raise ``ToolPermissionDenied``.
 
-    Args:
-        tool: The tool whose declared permission is being checked. See
-            ``permission_for_tool``.
-        permission_context: Optional ``PermissionContext`` granting
-            PAPER_EXECUTION / LIVE_EXECUTION / DESTRUCTIVE_ADMIN
-            capabilities for the current application graph. Defaults to
-            ``None``, which fail-closed denies every capability except
-            READ_ONLY.
-
-    Returns:
-        The tool's declared ``ToolPermission`` if authorized.
-
-    Raises:
-        ToolPermissionDenied: If the declared permission is not
-            authorized under ``permission_context``.
+    Without a ``permission_context`` only read-only Tools pass.
     """
     permission = permission_for_tool(tool)
 
@@ -86,7 +62,7 @@ def authorize_tool(
 
 
 class PermissionedToolInvoker:
-    """Small adapter that enforces permission before delegating to ``execute``."""
+    """Checks the permission of a Tool, then runs it."""
 
     def execute(
         self,

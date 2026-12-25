@@ -15,43 +15,14 @@ logger = get_logger(__name__)
 
 
 class NewsServiceError(AgentError):
-    """Raised for any business-level failure while fetching news.
-
-    Additive subclass of ``Core.exceptions.AgentError``, following the
-    same pattern used elsewhere in the framework (e.g. ``PlannerError``,
-    ``ToolExecutionError``). Never escapes :meth:`NewsService.execute` --
-    it is always caught and converted into a failed
-    :class:`Services.service_result.ServiceResult`.
-    """
+    """News could not be fetched. ``NewsService.execute`` turns it into a failed result."""
 
 
 class NewsService(BaseService):
-    """Fetches recent news articles for a given stock ticker via ``yfinance``.
+    """Fetches recent news of one ticker from Yahoo Finance.
 
-    The service is stateless aside from its injected ``yfinance`` module
-    reference, which is never mutated after construction -- a single
-    instance can therefore be shared safely across threads without extra
-    locking.
-
-    Args:
-        yfinance_module: Optional pre-imported module (or a
-            test double exposing a compatible ``Ticker`` interface) to use
-            instead of importing ``yfinance`` lazily. This is the same
-            dependency-injection seam used by ``StockService``, and exists
-            so this service can be smoke-tested without network access or
-            without ``yfinance`` installed at all. Passed straight through
-            to an internal :class:`NewsRepository`, which performs the
-            actual external I/O. Ignored when ``news_repository`` is
-            provided.
-        news_repository: Optional pre-built
-            :class:`~Repository.external.news_repository.NewsRepository`
-            to use directly (Task 1B addition, additive only --
-            Composition Root injection seam). When provided,
-            ``yfinance_module`` is ignored entirely and this instance is
-            held as-is, never copied or wrapped. When omitted (the
-            default), behavior is exactly what it was before this seam
-            existed: a ``NewsRepository`` is constructed internally from
-            ``yfinance_module``.
+    ``yfinance_module`` replaces the real module in tests. It is ignored when a
+    ``news_repository`` is given.
     """
 
     def __init__(
@@ -66,33 +37,21 @@ class NewsService(BaseService):
 
     @property
     def name(self) -> str:
-        """Unique, human-readable identifier for this service."""
         return "news_service"
 
     @property
     def description(self) -> str:
-        """Short human-readable description of what this service does."""
         return "Fetches recent news articles for a stock ticker using yfinance."
 
     @property
     def category(self) -> str:
-        """Logical grouping this service belongs to."""
         return "finance"
 
     def execute(self, context: ServiceContext) -> ServiceResult:
-        """Fetch news for the ticker/max_news given in ``context.metadata``.
+        """Fetch the news of the ``ticker`` in the metadata, at most ``max_news`` items.
 
-        Args:
-            context: Request context. Reads two optional metadata keys:
-                ``ticker`` (str, defaults to :data:`DEFAULT_TICKER`) and
-                ``max_news`` (int, defaults to :data:`DEFAULT_MAX_NEWS`).
-
-        Returns:
-            On success, a :class:`ServiceResult` whose ``data`` is
-            ``{"ticker": ..., "news": [...], "total_news": ...}``.
-            On any business or unexpected error, a failed
-            :class:`ServiceResult` built via :meth:`ServiceResult.fail`.
-            This method never raises.
+        The result data holds ``ticker``, ``news`` and ``total_news``. Never raises: every
+        error becomes a failed result.
         """
         started_at = time.monotonic()
         try:
@@ -127,12 +86,6 @@ class NewsService(BaseService):
 
     @staticmethod
     def _resolve_ticker(context: ServiceContext) -> str:
-        """Read and validate the ``ticker`` metadata value.
-
-        Raises:
-            NewsServiceError: If ``ticker`` is present but not a
-                non-empty string.
-        """
         ticker = context.get_metadata(MetadataKeys.TICKER, DEFAULT_TICKER)
         if not isinstance(ticker, str) or not ticker.strip():
             raise NewsServiceError(
@@ -142,12 +95,6 @@ class NewsService(BaseService):
 
     @staticmethod
     def _resolve_max_news(context: ServiceContext) -> int:
-        """Read and validate the ``max_news`` metadata value.
-
-        Raises:
-            NewsServiceError: If ``max_news`` cannot be interpreted as a
-                positive integer.
-        """
         raw_value = context.get_metadata(MetadataKeys.MAX_NEWS, DEFAULT_MAX_NEWS)
         try:
             max_news = int(raw_value)
@@ -164,24 +111,7 @@ class NewsService(BaseService):
         return max_news
 
     def _fetch_raw_news(self, ticker: str) -> List[Dict[str, Any]]:
-        """Fetch and normalize the raw news payload for ``ticker``.
-
-        Delegates the actual external call to :class:`NewsRepository`
-        (which returns the payload unchanged), then applies the same
-        normalization this method has always applied: a falsy payload
-        (``None``, empty) becomes ``[]``, and any non-list payload is
-        also treated as ``[]``.
-
-        Args:
-            ticker: The stock ticker symbol to fetch news for.
-
-        Returns:
-            The raw list of news dicts as returned by ``yfinance`` (may be
-            empty if the ticker is invalid or has no recent news).
-
-        Raises:
-            NewsServiceError: If the underlying repository call fails.
-        """
+        """Return the raw Yahoo items. An empty or unexpected answer gives an empty list."""
         try:
             raw_news = self._repository.get_news(ticker)
         except RepositoryError as exc:
@@ -196,17 +126,9 @@ class NewsService(BaseService):
         return raw_news
 
     def _normalize_news_item(self, raw_item: Any) -> Dict[str, Any]:
-        """Normalize one raw ``yfinance`` news entry into a stable shape.
+        """Turn one Yahoo item into a dict with fixed keys.
 
-        Handles both the legacy flat payload and the newer payload nested
-        under a ``"content"`` key.
-
-        Args:
-            raw_item: A single raw news entry as returned by ``yfinance``.
-
-        Returns:
-            A dict with keys ``title``, ``publisher``, ``link``,
-            ``published_time``, ``summary``, and ``related_tickers``.
+        Yahoo has two formats: an old flat one, and a newer one nested under ``content``.
         """
         if not isinstance(raw_item, dict):
             raw_item = {}
@@ -236,7 +158,6 @@ class NewsService(BaseService):
 
     @staticmethod
     def _extract_publisher(raw_item: Dict[str, Any], content: Dict[str, Any]) -> str:
-        """Extract the publisher name from either payload shape."""
         publisher = raw_item.get("publisher")
         if publisher:
             return str(publisher)
@@ -247,7 +168,6 @@ class NewsService(BaseService):
 
     @staticmethod
     def _extract_link(raw_item: Dict[str, Any], content: Dict[str, Any]) -> str:
-        """Extract the article URL from either payload shape."""
         link = raw_item.get("link")
         if link:
             return str(link)
@@ -259,15 +179,10 @@ class NewsService(BaseService):
 
     @staticmethod
     def _normalize_published_time(value: Any) -> Optional[str]:
-        """Normalize a published-time value into an ISO-8601 UTC string.
+        """Return the time as text, or None when it cannot be read.
 
-        Args:
-            value: Either a Unix epoch (``int``/``float``, legacy shape),
-                an already-formatted ISO string (newer shape), or ``None``.
-
-        Returns:
-            An ISO-8601 UTC timestamp string, the original string
-            unchanged, or ``None`` if ``value`` could not be interpreted.
+        The old format has a Unix time in seconds, which becomes ISO-8601 UTC. The newer
+        format has an ISO string, which is returned unchanged.
         """
         if value is None:
             return None
@@ -281,20 +196,7 @@ class NewsService(BaseService):
         return None
 
     def health_check(self) -> bool:
-        """Report whether this service can currently resolve its dependency.
-
-        Mirrors the ``bool``-returning contract shared by every
-        ``health_check()`` in the framework (``BaseProvider``,
-        ``BaseAgent``, ``BaseService``). Deliberately does not perform a
-        live network call: delegates to ``NewsRepository.health_check()``,
-        which only verifies that ``yfinance`` (injected or importable) is
-        available, so health checks remain fast and safe to call
-        frequently. Never raises.
-
-        Returns:
-            ``True`` if the ``yfinance`` dependency can be resolved,
-            ``False`` otherwise.
-        """
+        """Return whether ``yfinance`` is available. Makes no network call and never raises."""
         try:
             return self._repository.health_check()
         except Exception as exc:  # noqa: BLE001

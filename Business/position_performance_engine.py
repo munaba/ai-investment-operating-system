@@ -8,16 +8,10 @@ from Database.models import Position
 
 @dataclass
 class PositionPerformanceStatistics:
-    """Position-level profit/loss statistics computed over a
-    ``List[Position]``.
+    """Profit and loss counts and sums over positions, in account currency.
 
-    Sprint 6 STEP 3 scope: this is the ONE place in Sprint 6 that
-    reads ``Position.realized_pnl``. Every downstream Sprint 6 engine
-    (``WinRateEngine``, ``ExpectancyEngine``, ``ProfitFactorEngine``,
-    ``DrawdownEngine``) must consume THIS dataclass -- never read
-    ``Position`` (or ``Trade``) directly again.
-
-    No field beyond the eight below may be added here.
+    ``gross_loss`` and ``average_loss`` are positive numbers. The win rate, expectancy and profit
+    factor are computed from this object.
     """
 
     winning_positions: int
@@ -31,48 +25,16 @@ class PositionPerformanceStatistics:
 
 
 class PositionPerformanceEngine:
-    """Computes :class:`PositionPerformanceStatistics` from a
-    ``List[Position]``.
+    """Reads ``Position.realized_pnl`` and does not look at the status.
 
-    Pure business object -- no dependency, no repository, no
-    database, no composition-root wiring (mirrors
-    ``Business.trade_statistics_engine.TradeStatisticsEngine``/
-    ``Business.ranking_engine.RankingEngine``: constructed directly by
-    whatever future STEP needs it, never exposed on
-    ``ApplicationGraph``).
-
-    Reads only ``Position.realized_pnl`` -- the single field already
-    established by Sprint 4 (see ``Database.models.Position``). Never
-    reads ``Trade``, ``Account``, ``RankingSnapshot``, any repository,
-    or the database directly -- the caller is responsible for having
-    already fetched the ``List[Position]`` (e.g. via
-    ``Repository.persistence.performance_repository.
-    PerformanceRepository.get_all_positions``).
-
-    Performs no sorting, filtering by ``status``, grouping, SQL,
-    pandas, numpy, formatting, or rounding -- a single plain loop over
-    the list as given.
+    An open position without a sale has a realized result of 0, so it counts as break-even.
     """
 
     def __init__(self) -> None:
-        """No dependency of any kind."""
+        """Nothing to set up."""
 
     def calculate(self, positions: List[Position]) -> PositionPerformanceStatistics:
-        """Compute position-level profit/loss statistics over
-        ``positions``.
-
-        Does not mutate ``positions`` or any element within it.
-
-        Args:
-            positions: The positions to summarize, in the order
-                given -- this method performs no sorting/filtering/
-                grouping.
-
-        Returns:
-            A :class:`PositionPerformanceStatistics`. On an empty
-            list, every count is ``0`` and every monetary/average
-            field is ``0.0``.
-        """
+        """Summarize ``positions``. All values are zero for an empty list."""
         winning_positions = 0
         losing_positions = 0
         breakeven_positions = 0

@@ -15,45 +15,24 @@ from Services.metadata_keys import MetadataKeys
 
 logger = get_logger(__name__)
 
-#: Supported values for the ``channel`` metadata parameter.
 DISCORD_CHANNEL: str = "discord"
 TELEGRAM_CHANNEL: str = "telegram"
 SUPPORTED_CHANNELS: frozenset = frozenset({DISCORD_CHANNEL, TELEGRAM_CHANNEL})
 
-#: HTTP request timeout, in seconds, used for every outbound call.
+#: Seconds, for every outbound HTTP call.
 _REQUEST_TIMEOUT_SECONDS: int = 10
 
-#: Discord webhook status codes considered successful.
 _DISCORD_SUCCESS_STATUS_CODES: frozenset = frozenset({200, 204})
 
 
 class NotificationServiceError(AgentError):
-    """Raised for any business-level failure while sending a notification.
-
-    Additive subclass of ``Core.exceptions.AgentError``, following the
-    same pattern used elsewhere in the framework (e.g. ``PlannerError``,
-    ``NewsServiceError``). Never escapes :meth:`NotificationService.execute`
-    -- it is always caught and converted into a failed
-    :class:`Services.service_result.ServiceResult`.
-    """
+    """Sending failed. ``NotificationService.execute`` turns it into a failed result."""
 
 
 class NotificationService(BaseService):
-    """Sends a notification through Discord or Telegram.
+    """Sends one message through a Discord webhook or the Telegram Bot API.
 
-    The service is stateless aside from its injected HTTP client
-    reference, which is never mutated after construction -- a single
-    instance can therefore be shared safely across threads without extra
-    locking.
-
-    Args:
-        http_client: Optional pre-configured HTTP client (or a test
-            double exposing a ``requests``-compatible ``.post(url, ...)``
-            method) to use instead of importing ``requests`` lazily. This
-            is the same dependency-injection seam used by
-            ``NewsService``'s ``yfinance_module``, and exists so this
-            service can be smoke-tested without network access or without
-            ``requests`` installed at all.
+    ``http_client`` replaces ``requests`` in tests; it needs a compatible ``post``.
     """
 
     def __init__(self, http_client: Optional[Any] = None) -> None:
@@ -61,30 +40,17 @@ class NotificationService(BaseService):
 
     @property
     def name(self) -> str:
-        """Unique, human-readable identifier for this service."""
         return "notification_service"
 
     @property
     def description(self) -> str:
-        """Short human-readable description of what this service does."""
         return "Sends notifications via Discord webhook or Telegram Bot API."
 
     @property
     def category(self) -> str:
-        """Logical grouping this service belongs to."""
         return "notification"
 
     def _get_http_client(self) -> Any:
-        """Resolve the HTTP client, injected or lazily imported.
-
-        Returns:
-            The injected client if one was provided at construction time,
-            otherwise the freshly (lazily) imported ``requests`` module.
-
-        Raises:
-            NotificationServiceError: If no client was injected and
-                ``requests`` is not installed.
-        """
         if self._http_client is not None:
             return self._http_client
         try:
@@ -97,24 +63,12 @@ class NotificationService(BaseService):
         return requests
 
     def execute(self, context: ServiceContext) -> ServiceResult:
-        """Send a notification as described by ``context.metadata``.
+        """Send the message described by the metadata. Never raises.
 
-        Args:
-            context: Request context. Reads the following metadata keys:
-                ``channel`` (str, required -- ``"discord"`` or
-                ``"telegram"``), ``message`` (str, required),
-                ``title`` (str, optional), ``image_path`` (str, optional
-                path to a local image/file to attach),
-                ``webhook_url`` (str, required for ``discord``),
-                ``telegram_bot_token`` (str, required for ``telegram``),
-                ``telegram_chat_id`` (str, required for ``telegram``).
-
-        Returns:
-            On success, a :class:`ServiceResult` whose ``data`` is
-            ``{"channel": ..., "status": ..., "response": ...}``.
-            On any business or unexpected error, a failed
-            :class:`ServiceResult` built via :meth:`ServiceResult.fail`.
-            This method never raises.
+        Metadata keys: ``channel`` ("discord" or "telegram") and ``message`` are required,
+        ``title`` and ``image_path`` (a local file) are optional. Discord needs
+        ``webhook_url``. Telegram needs ``telegram_bot_token`` and ``telegram_chat_id``.
+        The result data holds ``channel``, ``status`` and ``response``.
         """
         started_at = time.monotonic()
         try:
@@ -130,7 +84,7 @@ class NotificationService(BaseService):
                 status, response = self._send_discord(
                     http_client, webhook_url, message, title, image_path
                 )
-            else:  # channel == TELEGRAM_CHANNEL (validated by _resolve_channel)
+            else:
                 bot_token = self._require_credential(context, MetadataKeys.TELEGRAM_BOT_TOKEN, channel)
                 chat_id = self._require_credential(context, MetadataKeys.TELEGRAM_CHAT_ID, channel)
                 status, response = self._send_telegram(
@@ -157,12 +111,6 @@ class NotificationService(BaseService):
 
     @staticmethod
     def _resolve_channel(context: ServiceContext) -> str:
-        """Read and validate the ``channel`` metadata value.
-
-        Raises:
-            NotificationServiceError: If ``channel`` is missing, not a
-                string, or not one of :data:`SUPPORTED_CHANNELS`.
-        """
         channel = context.get_metadata(MetadataKeys.CHANNEL)
         if not isinstance(channel, str) or not channel.strip():
             raise NotificationServiceError(
@@ -179,12 +127,6 @@ class NotificationService(BaseService):
 
     @staticmethod
     def _resolve_message(context: ServiceContext) -> str:
-        """Read and validate the ``message`` metadata value.
-
-        Raises:
-            NotificationServiceError: If ``message`` is missing, not a
-                string, or empty.
-        """
         message = context.get_metadata(MetadataKeys.MESSAGE)
         if not isinstance(message, str) or not message.strip():
             raise NotificationServiceError(
@@ -194,7 +136,7 @@ class NotificationService(BaseService):
 
     @staticmethod
     def _resolve_optional_str(context: ServiceContext, key: str) -> Optional[str]:
-        """Read an optional string metadata value, treating blanks as absent."""
+        """Return the text value of ``key``; missing or blank gives None."""
         value = context.get_metadata(key)
         if not isinstance(value, str) or not value.strip():
             return None
@@ -202,12 +144,6 @@ class NotificationService(BaseService):
 
     @staticmethod
     def _require_credential(context: ServiceContext, key: str, channel: str) -> str:
-        """Read a required credential metadata value for ``channel``.
-
-        Raises:
-            NotificationServiceError: If ``key`` is missing, not a
-                string, or empty.
-        """
         value = context.get_metadata(key)
         if not isinstance(value, str) or not value.strip():
             raise NotificationServiceError(
@@ -224,30 +160,7 @@ class NotificationService(BaseService):
         title: Optional[str],
         image_path: Optional[str],
     ) -> Tuple[str, Dict[str, Any]]:
-        """Send a message to a Discord webhook.
-
-        Sends a rich embed (``title`` + ``message`` as description) when
-        ``title`` is provided, otherwise sends ``message`` as plain
-        webhook content. When ``image_path`` is provided, the file is
-        attached via multipart upload alongside the payload.
-
-        Args:
-            http_client: A ``requests``-compatible client exposing ``.post``.
-            webhook_url: Discord webhook URL to POST to.
-            message: The notification text.
-            title: Optional embed title.
-            image_path: Optional path to a local file to attach.
-
-        Returns:
-            A ``(status, response)`` tuple where ``status`` is a short
-            human-readable outcome string and ``response`` contains
-            normalized response details.
-
-        Raises:
-            NotificationServiceError: If the attachment file cannot be
-                read, the request fails, or Discord returns an
-                unexpected status code.
-        """
+        """Post to a webhook: an embed when there is a title, plain content otherwise."""
         payload: Dict[str, Any] = (
             {"embeds": [{"title": title, "description": message}]}
             if title
@@ -296,31 +209,9 @@ class NotificationService(BaseService):
         title: Optional[str],
         image_path: Optional[str],
     ) -> Tuple[str, Dict[str, Any]]:
-        """Send a message to a Telegram chat via the Bot API.
+        """Send a message, or a photo with the text as caption when there is an image.
 
-        Uses ``sendPhoto`` (with ``message``/``title`` as the caption)
-        when ``image_path`` is provided, otherwise uses ``sendMessage``.
-        Telegram has no native "title" concept, so when provided it is
-        folded into the leading line of the text/caption (see module
-        Architecture Notes).
-
-        Args:
-            http_client: A ``requests``-compatible client exposing ``.post``.
-            bot_token: Telegram bot token.
-            chat_id: Target chat id.
-            message: The notification text.
-            title: Optional leading title line.
-            image_path: Optional path to a local image to attach.
-
-        Returns:
-            A ``(status, response)`` tuple where ``status`` is a short
-            human-readable outcome string and ``response`` is the parsed
-            JSON body returned by Telegram.
-
-        Raises:
-            NotificationServiceError: If the attachment file cannot be
-                read, the request fails, or Telegram reports a
-                non-``ok`` result.
+        Telegram has no title, so the title becomes the first line of the text.
         """
         text = f"{title}\n\n{message}" if title else message
         base_url = f"https://api.telegram.org/bot{bot_token}"
@@ -371,19 +262,7 @@ class NotificationService(BaseService):
         return "sent", body or {}
 
     def health_check(self) -> bool:
-        """Report whether this service can currently resolve its dependency.
-
-        Mirrors the ``bool``-returning contract shared by every
-        ``health_check()`` in the framework (``BaseProvider``,
-        ``BaseAgent``, ``BaseService``). Deliberately does not perform a
-        live network call: it only verifies that an HTTP client
-        (injected or importable ``requests``) is available, so health
-        checks remain fast and safe to call frequently. Never raises.
-
-        Returns:
-            ``True`` if an HTTP client can be resolved, ``False``
-            otherwise.
-        """
+        """Return whether an HTTP client is available. Makes no network call and never raises."""
         try:
             self._get_http_client()
             return True

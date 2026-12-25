@@ -1,22 +1,7 @@
-"""``ObservationWindowService`` -- Phase H Task 1 ("Observation Window
-+ Sustained-Use Review Record").
+"""ObservationWindowService: opens and closes the period that a sustained-use review covers.
 
-Lets an operator explicitly select a stretch of time to review real
-operating records over -- the necessary first step before Phase H's
-eventual written evidence review and continue/simplify/authorize
-decision. This service invents nothing about *when* that window
-should be: it never picks a period automatically, never infers a
-"good" window from data, and never reads any trading table (journal,
-paper review, portfolio snapshots, scheduler/Telegram audit) itself.
-It persists only the operator's own explicit selection, via
-``Repository.persistence.observation_window_repository.
-ObservationWindowRepository``.
-
-This service holds no reference to ``PaperTradingEngine``/
-``OrderLifecycleService``/``ExecutionService``/any risk-policy
-component and calls none of them -- opening, reading, or closing an
-observation window never creates a paper order, a ``Trade``, a
-``Position``, or modifies any risk limit.
+The operator chooses the period. The code never picks one, and only one window can
+be active at a time.
 """
 
 from __future__ import annotations
@@ -32,13 +17,7 @@ from Repository.persistence.observation_window_repository import (
 
 
 class ObservationWindowService:
-    """Orchestrates one open/read/close request against
-    ``ObservationWindowRepository``.
-
-    Constructor injection only, mirroring ``JournalService``:
-    ``window_repository`` is this service's sole collaborator.
-    Stateless beyond it -- safe to reuse across calls.
-    """
+    """Opens, reads and closes observation windows."""
 
     def __init__(self, window_repository: ObservationWindowRepository) -> None:
         self._window_repository = window_repository
@@ -51,34 +30,17 @@ class ObservationWindowService:
         timezone_name: str,
         note: Optional[str] = None,
     ) -> ObservationWindow:
-        """Open a new observation window, explicitly selected by the
-        operator.
-
-        Never inferred: ``start_at``/``end_at``/``timezone_name`` are
-        exactly the values the operator supplied, persisted verbatim.
+        """Open a new window and store the values exactly as given.
 
         Args:
-            start_at: Operator-supplied start date/time (ISO-8601,
-                e.g. ``"2026-08-01T00:00:00"``).
-            end_at: Operator-supplied end date/time (ISO-8601), must be
-                strictly after ``start_at``.
-            timezone_name: The timezone ``start_at``/``end_at`` are
-                expressed in (e.g. ``"Asia/Jakarta"``). Required,
-                non-empty -- never defaulted or guessed.
-            note: Optional free-text operator label for this window.
-
-        Returns:
-            The newly persisted, ``ACTIVE`` :class:`Database.models.ObservationWindow`.
+            start_at: ISO-8601 date and time, for example ``"2026-08-01T00:00:00"``.
+            end_at: Same format, later than ``start_at``.
+            timezone_name: Timezone of both times, for example ``"Asia/Jakarta"``.
 
         Raises:
-            ValueError: If ``timezone_name`` is empty, if ``start_at``/
-                ``end_at`` cannot be parsed as ISO-8601 date/times, if
-                ``end_at`` is not strictly after ``start_at``, or if
-                another window is already ``ACTIVE`` -- a second
-                window may not be opened while one is open; the
-                operator must close it first (deterministic rejection,
-                never an automatic close/replace).
-            RepositoryError: If the underlying statement fails.
+            ValueError: If the timezone is empty, a time is not ISO-8601, ``end_at`` is not
+                after ``start_at``, or another window is still active.
+            RepositoryError: If the database fails.
         """
         if not timezone_name or not timezone_name.strip():
             raise ValueError("timezone_name is required and must be non-empty.")
@@ -105,32 +67,15 @@ class ObservationWindowService:
         )
 
     def get_current(self) -> Optional[ObservationWindow]:
-        """Read-only: return the single currently ``ACTIVE`` window, or
-        ``None`` if no window is open.
-
-        Never selects or infers a window -- returns exactly whatever
-        the operator most recently opened and has not yet closed.
-        """
+        """Return the active window, or None."""
         return self._window_repository.get_active()
 
     def close(self, window_id: Optional[int] = None) -> ObservationWindow:
-        """Explicitly close an observation window.
-
-        Args:
-            window_id: The window to close. If omitted, closes the
-                single currently ``ACTIVE`` window.
-
-        Returns:
-            The updated, ``CLOSED`` :class:`Database.models.ObservationWindow`.
-            Original ``start_at``/``end_at``/``timezone``/``created_at``
-            are preserved unchanged.
+        """Close ``window_id``, or the active window when it is omitted.
 
         Raises:
-            ValueError: If ``window_id`` was omitted and no window is
-                currently ``ACTIVE``; if ``window_id`` was supplied but
-                no such window exists; or if the window identified is
-                not currently ``ACTIVE`` (already closed).
-            RepositoryError: If the underlying statement fails.
+            ValueError: If there is no such window or it is not active.
+            RepositoryError: If the database fails.
         """
         if window_id is None:
             active = self._window_repository.get_active()
@@ -146,11 +91,11 @@ class ObservationWindowService:
 
         closed_at = datetime.now(timezone.utc).isoformat()
         updated = self._window_repository.close(window_id, closed_at=closed_at)
-        assert updated is not None  # existence just confirmed above; no concurrent delete path exists
+        assert updated is not None  # checked above, and windows are never deleted
         return updated
 
     def list_all(self) -> List[ObservationWindow]:
-        """Read-only: every window ever recorded, oldest first."""
+        """Return every window, oldest first."""
         return self._window_repository.list_all()
 
     @staticmethod

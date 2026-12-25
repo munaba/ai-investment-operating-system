@@ -1,21 +1,7 @@
-"""``RiskLedgerPolicy`` -- Phase C ("Personal Risk Ledger + Decision
-Journal").
+"""RiskLedgerPolicy: may a person take the trade of a brief, given their own limits and recent
+results?
 
-Pure, stateless component that decides whether a proposed TAKE
-decision against an existing ``DecisionBrief`` is ``ACCEPTED`` or
-``RISK_REJECTED`` under a person's own persisted ``RiskLimits`` and
-their recent journal history. Never computes a stop, target, position
-size, or risk amount itself -- those are exclusively
-``RiskManagementService``'s job, already baked into the
-``DecisionBrief`` this policy is handed. Never persists anything,
-never reads a database or the network.
-
-Deliberately distinct from ``Business.decision_brief_policy.
-DecisionBriefPolicy``: that component gates whether a *plan* may be
-attempted at all (fresh data, BUY recommendation); this component
-gates whether a person may *commit capital* to an already-priced plan,
-given their own limits. Neither imports, extends, or duplicates the
-other.
+It only compares. Stop, target and position size were already set when the brief was made.
 """
 
 from __future__ import annotations
@@ -25,28 +11,17 @@ from typing import Optional
 
 from Database.models import DecisionBrief, RiskLimits
 
-#: Every valid Phase-C risk-policy verdict.
 STATUS_ACCEPTED = "ACCEPTED"
 STATUS_RISK_REJECTED = "RISK_REJECTED"
 
 
 @dataclass(frozen=True)
 class RiskLedgerStats:
-    """A person's own recent journal history, as of "now" -- entirely
-    caller-computed from real, persisted ``JournalEntry`` rows. This
-    policy never queries a repository itself.
+    """Recent results from the journal.
 
-    Attributes:
-        trades_taken_today: Count of this calendar day's ACCEPTED TAKE
-            decisions.
-        realized_loss_today: Sum, in the same currency as
-            ``RiskLimits.reference_capital``, of this calendar day's
-            realized losses across CLOSED_LOSS journal entries.
-            ``0.0`` if none.
-        current_loss_streak: Count of consecutive most-recent closed
-            trades that were CLOSED_LOSS (broken by any CLOSED_WIN/
-            CLOSED_BREAKEVEN). ``0`` if the most recent closed trade
-            was not a loss, or nothing has closed yet.
+    ``trades_taken_today`` counts accepted TAKE decisions. ``realized_loss_today`` is a positive
+    amount in the currency of ``RiskLimits.reference_capital``. ``current_loss_streak`` counts
+    the latest closed trades in a row that lost.
     """
 
     trades_taken_today: int
@@ -56,27 +31,14 @@ class RiskLedgerStats:
 
 @dataclass(frozen=True)
 class RiskLedgerGateResult:
-    """Outcome of ``RiskLedgerPolicy.evaluate``.
-
-    Attributes:
-        status: ``"ACCEPTED"`` or ``"RISK_REJECTED"`` -- the status
-            ``JournalService`` persists as ``JournalEntry.risk_policy_status``.
-        reason: Human-readable explanation, ``None`` when ``status``
-            is ``"ACCEPTED"``.
-    """
+    """``reason`` is ``None`` when ``status`` is ``ACCEPTED``."""
 
     status: str
     reason: Optional[str]
 
 
 class RiskLedgerPolicy:
-    """Stateless gate: (decision, brief, limits, stats) -> ACCEPTED or
-    RISK_REJECTED-with-reason.
-
-    Design constraints, mirroring ``DecisionBriefPolicy``: no Database
-    dependency, no Service dependency, no LLM calls, deterministic
-    (same inputs always produce the same result).
-    """
+    """Checks the limits one by one. The first one that is broken gives the reason."""
 
     def evaluate(
         self,
@@ -85,22 +47,10 @@ class RiskLedgerPolicy:
         limits: Optional[RiskLimits],
         stats: RiskLedgerStats,
     ) -> RiskLedgerGateResult:
-        """Decide whether ``decision`` may be recorded as ``ACCEPTED``.
+        """Decide whether ``decision`` (TAKE, SKIP or WAIT) can be accepted.
 
-        Only a ``"TAKE"`` decision is actually risk-checked: it is the
-        only decision that implies committing capital. ``"SKIP"``/
-        ``"WAIT"`` always resolve ``ACCEPTED`` -- there is nothing to
-        enforce a limit against when no capital is being committed.
-
-        Args:
-            decision: One of ``"TAKE"``/``"SKIP"``/``"WAIT"``.
-            brief: The ``DecisionBrief`` this decision is linked to.
-            limits: The person's persisted ``RiskLimits``, or ``None``
-                if none have ever been saved.
-            stats: This person's own recent journal history.
-
-        Returns:
-            A :class:`RiskLedgerGateResult`.
+        SKIP and WAIT always pass because they use no capital. A TAKE needs saved limits, so
+        ``limits=None`` rejects it, and a brief with status SUCCESS and a risk amount.
         """
         if decision != "TAKE":
             return RiskLedgerGateResult(status=STATUS_ACCEPTED, reason=None)

@@ -1,13 +1,4 @@
-"""Notification event model (Sprint 7 STEP 1 -- foundation only).
-
-Defines the standard event shape that all future Sprint 7 notification
-work will build on: a fixed enum of event types and a single immutable
-dataclass carrying the event's fields.
-
-This module intentionally contains no behavior. It does not send
-notifications, does not format messages, and does not integrate with
-``Services.notification_service.NotificationService``. It is data only.
-"""
+"""The notification event: its types and its fields."""
 
 from __future__ import annotations
 
@@ -17,11 +8,6 @@ from typing import Any, Dict
 
 
 class NotificationEventType(Enum):
-    """Fixed set of notification event types.
-
-    No other members may be added without a new, explicit decision.
-    """
-
     NEW_SIGNAL = "NEW_SIGNAL"
     ORDER_EXECUTED = "ORDER_EXECUTED"
     STOP_LOSS_TRIGGERED = "STOP_LOSS_TRIGGERED"
@@ -33,15 +19,7 @@ class NotificationEventType(Enum):
 
 @dataclass(frozen=True)
 class NotificationEvent:
-    """Immutable notification event.
-
-    Fields:
-        event_type: The kind of event, one of ``NotificationEventType``.
-        timestamp: When the event occurred.
-        title: Short human-readable title.
-        message: Full human-readable message body.
-        metadata: Arbitrary additional data associated with the event.
-    """
+    """One notification. ``timestamp`` is when the event happened, as ISO-8601 text."""
 
     event_type: NotificationEventType
     timestamp: str

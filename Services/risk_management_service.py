@@ -13,33 +13,26 @@ logger = get_logger(__name__)
 
 
 class RiskManagementService(BaseService):
-    """Computes risk management parameters for a trade.
+    """Computes stop, target, risk amount and position size of a long trade.
 
-    This service is stateless and reusable: given an entry price and a set
-    of risk parameters, it computes the stop loss price, take profit price,
-    risk amount, position size, and risk/reward ratio. It does not decide
-    whether to enter a trade (no BUY/SELL decision) -- it only derives
-    parameters from the input supplied via ``ServiceContext.metadata``.
+    It does not decide whether to trade.
     """
 
     @property
     def name(self) -> str:
-        """Unique identifier for this service."""
         return "risk_management_service"
 
     @property
     def description(self) -> str:
-        """Short human-readable description of what this service does."""
         return "Computes stop loss, take profit, risk amount, position size, and risk/reward ratio for a trade."
 
     @property
     def category(self) -> str:
-        """Logical grouping this service belongs to."""
         return "risk_management"
 
     @staticmethod
     def _elapsed_ms(started_at: float) -> float:
-        """Compute elapsed milliseconds since ``started_at`` (a ``time.monotonic()`` reading)."""
+        """Milliseconds since ``started_at``, a ``time.monotonic()`` reading."""
         return (time.monotonic() - started_at) * 1000
 
     @staticmethod
@@ -50,22 +43,11 @@ class RiskManagementService(BaseService):
         risk_per_trade_percent: float,
         account_balance: float,
     ) -> tuple[float, float, float, float, Optional[float]]:
-        """Calculate risk management parameters for a long position.
+        """Return (stop price, target price, risk amount, position size, reward/risk).
 
-        Args:
-            entry_price: Planned entry price of the trade.
-            stop_loss_percent: Stop loss distance from entry, as a percentage.
-            take_profit_percent: Take profit distance from entry, as a percentage.
-            risk_per_trade_percent: Fraction of account balance to risk on
-                this trade, as a percentage.
-            account_balance: Total account balance available.
-
-        Returns:
-            A ``(stop_loss_price, take_profit_price, risk_amount,
-            position_size, risk_reward_ratio)`` tuple. ``position_size`` and
-            ``risk_reward_ratio`` are ``None`` if the risk per unit is not
-            positive (i.e. ``stop_loss_price >= entry_price``), since they
-            would otherwise be undefined/infinite.
+        Percent arguments are in percent: 2.0 means 2%. The position size is
+        ``risk_amount / (entry - stop)`` in shares, not rounded to lots. Size and ratio are
+        None when the stop is not below the entry, because they are undefined then.
         """
         stop_loss_price = entry_price * (1 - stop_loss_percent / 100)
         take_profit_price = entry_price * (1 + take_profit_percent / 100)
@@ -83,24 +65,11 @@ class RiskManagementService(BaseService):
         return stop_loss_price, take_profit_price, risk_amount, position_size, risk_reward_ratio
 
     def execute(self, context: ServiceContext) -> ServiceResult:
-        """Compute risk management parameters from values in ``context.metadata``.
+        """Compute the parameters from the metadata. Never raises.
 
-        Reads ``entry_price``, ``stop_loss_percent``, ``take_profit_percent``,
-        ``risk_per_trade_percent``, and ``account_balance`` from
-        ``context.metadata``. All fields are required. This never raises for
-        business-level failures (missing/invalid input) -- those are
-        reported via ``ServiceResult.fail(...)`` instead, per
-        ``BaseService``'s contract.
-
-        Args:
-            context: The request context to operate on. Must contain all
-                required fields in its metadata.
-
-        Returns:
-            A successful ``ServiceResult`` with
-            ``data={"stop_loss_price", "take_profit_price", "risk_amount",
-            "position_size", "risk_reward_ratio"}`` on success, or a failed
-            ``ServiceResult`` describing what went wrong.
+        All five inputs are required and must be above zero: ``entry_price``,
+        ``stop_loss_percent``, ``take_profit_percent``, ``risk_per_trade_percent`` and
+        ``account_balance``.
         """
         started_at = time.monotonic()
 
@@ -216,15 +185,7 @@ class RiskManagementService(BaseService):
         )
 
     def health_check(self) -> bool:
-        """Check whether this service can currently compute risk parameters.
-
-        Runs the calculation against a small synthetic sample. Never raises:
-        any failure is caught, logged, and reported as ``False``.
-
-        Returns:
-            ``True`` if the calculation completed without error, ``False``
-            otherwise.
-        """
+        """Return whether the calculation works on a sample. Never raises."""
         try:
             self._calculate_risk_parameters(
                 entry_price=100.0,

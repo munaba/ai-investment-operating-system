@@ -1,20 +1,8 @@
-"""Migrations for ``v2_rankings`` and ``v2_outcomes``: one row per (market,
-signal date, stock).
+"""Tables ``v2_rankings`` and ``v2_outcomes``: one row per market, signal date and stock.
 
-``v2_outcomes`` (version 36) keeps the entry and exit prices of a finished
-rebalance. Without it every evaluation asked Yahoo again, and a stock that
-Yahoo had dropped in the meantime changed an already final verdict.
-
-``v2_rankings`` is version 35, the next free slot after ``migrations_scheduler``/v34 in the
-single global version sequence. Applied manually like every other domain
-(``python run_v2_ranking_migrations.py``) and listed in
-``Database.migration_registry`` so ``init``/``doctor`` know about it.
-
-Each run of ``python main.py v2 rank`` stores the whole ranking for its
-signal date (the last completed close): every stock's rank and score,
-whether the date is a rebalance date, and whether the stock was one of the
-picks. ``weights_json`` holds the factor weights used that day (identical
-on every row of a date), so a ranking can be explained later.
+``v2_rankings`` keeps the whole ranking of a day, also the stocks that were not picked.
+``v2_outcomes`` keeps the prices of a finished rebalance. Without it each evaluation
+asked Yahoo again, and a stock that Yahoo had dropped changed a final result.
 """
 from __future__ import annotations
 
@@ -46,6 +34,8 @@ V2_RANKINGS_MIGRATIONS = (
             """,
         ],
     ),
+    # last_close: last known close up to the exit date. tradable: 0 when the stock had no
+    # volume in the 20 sessions up to the signal date.
     Migration(
         version=36,
         name="create_v2_outcomes_table",

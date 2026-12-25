@@ -1,81 +1,7 @@
-"""telegram_command_executor -- Phase E (Telegram Control Plane,
-foundational task).
+"""TelegramCommandExecutor: runs one parsed Telegram command and returns the reply text.
 
-EXECUTION ONLY. Takes one already-parsed ``Business.
-telegram_command_router.ParsedCommand`` (Task 3) and dispatches it to
-exactly the existing, already-LOCKED ``ApplicationGraph`` services
-listed below -- never a new strategy engine, never a new risk engine,
-never a paper order, never broker/live execution, and never a network
-call of its own. This module never runs ``main.py``, never touches
-``Core.composition_root``, never touches ``Core.doctor`` internals
-(it only calls doctor's own public, already-read-only
-``run_doctor()``/``format_report()`` entry points, unmodified), and
-never decides Telegram authorization -- that is
-``Business.telegram_allowlist_policy``'s job (Task 2), applied by a
-future router *before* this executor is ever called.
-
-Command -> collaborator mapping (LOCKED for this task):
-
-* ``/scan``    -> ``ManualScanService.run_scan(generated_at)``.
-* ``/plan``    -> ``DecisionBriefService``: ``get_latest_brief(symbol)``
-  first (pure retrieval); only when that returns ``None`` does this
-  fall back to ``generate_brief(symbol, risk_inputs=None)``. Risk
-  parameters are never parsed out of Telegram text and never
-  fabricated here -- ``risk_inputs`` is always literally ``None``,
-  exactly like every other caller in this codebase that has no real
-  risk parameters to supply (mirrors ``DecisionBriefService``'s own
-  documented "never invented" contract). A brief generated this way
-  can only ever reach ``SUCCESS`` in the narrow case the underlying
-  service already handles without risk inputs -- for every
-  actionable-but-unpriced snapshot it resolves to
-  ``POLICY_BLOCKED``, exactly as ``DecisionBriefService.generate_brief``
-  already documents.
-* ``/journal`` -> ``JournalService.list_all()`` -- read-only history,
-  never ``record_decision``/``record_outcome``.
-* ``/review``  -> ``PerformanceSummaryProductionService.
-  get_performance_summary(account_id)`` -- read-only, scoped to the
-  single configured ``account_id`` (defaults to
-  ``Core.bootstrap.DEFAULT_PAPER_ACCOUNT_ID``, the same default every
-  other one-shot CLI report path already uses).
-* ``/health``  -> ``Core.doctor.run_doctor()`` +
-  ``Core.doctor.format_report()`` -- the exact same read-only
-  diagnostic path ``python main.py doctor`` already uses. Imported
-  lazily inside the handler (not at module import time) so this
-  module's own import graph stays minimal and matches the
-  lazy-import convention ``Core.doctor.run_doctor`` itself already
-  uses for ``Core.self_diagnostic``.
-* ``/help``    -> a static, deterministic string constant. No
-  service call at all.
-
-Collaborators are accepted via constructor injection as plain
-duck-typed objects (see the ``Protocol`` definitions below) rather
-than by importing the concrete service classes -- this executor only
-ever calls the exact public methods named above, so it depends on
-that narrow shape, not on ``Services.decision_brief_service``'s or
-``Business.manual_scan_service``'s full implementation. A caller
-wires the real ``ApplicationGraph.manual_scan_service`` /
-``.decision_brief_service`` / ``.journal_service`` /
-``.performance_summary_production_service`` singletons into this
-constructor unchanged.
-
-Result contract: ``execute()`` never raises. Every outcome -- a
-successful dispatch, an unknown/malformed ``ParsedCommand``, or an
-underlying service exception -- becomes an ``ExecutionResult`` whose
-``outcome`` field is always one of the exact outcome constants
-``Repository.persistence.telegram_command_audit_repository`` already
-defines (imported from there, never redefined here), so a future
-caller can pass this result straight into
-``TelegramCommandAuditRepository.record()`` without any translation.
-This module does not itself call that repository -- Task 4's own
-constraint is that auditing remains the future control plane's
-responsibility; only the vocabulary is shared.
-
-``REJECTED_UNAUTHORIZED`` and ``EXECUTED_REPLY_FAILED`` are
-deliberately never produced by this module: authorization happens
-before this executor is invoked (Task 2's policy), and a reply-send
-failure can only be known after this executor's ``reply_text`` has
-been handed to whatever actually calls the Telegram API (out of
-scope here -- no network access in this module at all).
+No command can place an order. The caller checks beforehand that the chat is allowed, and
+afterwards sends the reply and writes the audit row.
 """
 
 from __future__ import annotations
@@ -98,7 +24,6 @@ from Repository.persistence.telegram_command_audit_repository import (
     UNKNOWN_COMMAND,
 )
 
-#: Static, deterministic ``/help`` text -- no service call involved.
 HELP_TEXT: str = (
     "Available commands:\n"
     "/scan - run the manual watchlist scan and list recommendations\n"
@@ -109,8 +34,7 @@ HELP_TEXT: str = (
     "/help - show this message"
 )
 
-#: Most recent journal entries shown in a ``/journal`` reply -- a
-#: fixed, deterministic cap so the reply text never grows unbounded.
+# Keeps the /journal reply short.
 _JOURNAL_REPLY_LIMIT: int = 10
 
 
@@ -139,50 +63,15 @@ class _PerformanceSummaryProductionServiceProtocol(Protocol):
 
 
 def _default_clock() -> str:
-    """Real UTC-now ISO-8601 timestamp -- the executor's sole source
-    of non-determinism, isolated to this one function so it can be
-    overridden by ``TelegramCommandExecutor``'s injectable ``clock``
-    for deterministic tests. Mirrors every other caller in this
-    codebase that supplies ``ManualScanService.run_scan()``'s required
-    ``generated_at`` from its own top-level clock read rather than
-    letting that LOCKED service generate one itself.
-    """
     return datetime.now(timezone.utc).isoformat()
 
 
 @dataclass(frozen=True)
 class ExecutionResult:
-    """The outcome of executing one previously parsed Telegram command.
+    """The reply to one command and what the audit row needs.
 
-    Never constructed for anything other than a fully-resolved
-    outcome -- ``execute()`` always returns one of these, never
-    raises.
-
-    Attributes:
-        command: The normalized command word from the originating
-            ``ParsedCommand`` (e.g. ``"/plan"``), preserved verbatim
-            for audit even when execution failed.
-        success: ``True`` iff a supported command actually ran and
-            produced its reply without a service exception --
-            equivalent to ``outcome == EXECUTED``.
-        reply_text: The exact text to send back to the chat. Always
-            populated, success or failure -- never empty.
-        outcome: One of the outcome constants imported from
-            ``Repository.persistence.telegram_command_audit_repository``
-            (``EXECUTED`` / ``UNKNOWN_COMMAND`` / ``ERROR`` in
-            practice for this module -- see module docstring for why
-            ``REJECTED_UNAUTHORIZED``/``EXECUTED_REPLY_FAILED`` never
-            appear here), suitable to pass straight into
-            ``TelegramCommandAuditRepository.record()``.
-        chat_id: Pass-through of the ``chat_id`` the caller supplied
-            to ``execute()``, unchanged -- this executor does not
-            interpret or validate it.
-        update_id: Pass-through of the ``update_id`` the caller
-            supplied to ``execute()``, unchanged.
-        raw_text: Pass-through of ``parsed.raw_text``, unchanged --
-            the original inbound message text, for audit fidelity.
-        detail: Optional free-text detail (e.g. the exact exception
-            message on ``ERROR``), or ``None``.
+    ``outcome`` is ``EXECUTED``, ``UNKNOWN_COMMAND`` or ``ERROR``. ``detail`` is the reason if it
+    is not ``EXECUTED``. ``chat_id``, ``update_id`` and ``raw_text`` are passed through unchanged.
     """
 
     command: str
@@ -196,19 +85,7 @@ class ExecutionResult:
 
 
 class TelegramCommandExecutor:
-    """Dispatches one ``ParsedCommand`` to the real, already-existing
-    ``ApplicationGraph`` services.
-
-    Constructor injection only, mirroring every other
-    service/orchestrator in this codebase. Holds no reference to any
-    broker, execution, or paper-order component -- there is no import
-    of any of those here, enforcing the read-only/no-execution
-    boundary structurally, not just by convention. Owns no polling
-    state (``Repository.persistence.telegram_inbound_state_repository``
-    is never touched here) and writes no audit record itself
-    (``Repository.persistence.telegram_command_audit_repository`` is
-    never called here) -- both remain the future control plane's job.
-    """
+    """Maps each command to a service of the application graph."""
 
     def __init__(
         self,
@@ -220,32 +97,8 @@ class TelegramCommandExecutor:
         account_id: str = DEFAULT_PAPER_ACCOUNT_ID,
         clock: Callable[[], str] = _default_clock,
     ) -> None:
-        """Store the exactly four collaborators this executor dispatches to.
-
-        Args:
-            manual_scan_service: The real
-                ``ApplicationGraph.manual_scan_service`` singleton (or
-                any object with the same ``run_scan(generated_at)``
-                shape, e.g. a test double). Stored by identity.
-            decision_brief_service: The real
-                ``ApplicationGraph.decision_brief_service`` singleton
-                (or a compatible test double). Stored by identity.
-            journal_service: The real
-                ``ApplicationGraph.journal_service`` singleton (or a
-                compatible test double). Stored by identity.
-            performance_summary_production_service: The real
-                ``ApplicationGraph.performance_summary_production_service``
-                singleton (or a compatible test double). Stored by
-                identity.
-            account_id: The single account ``/review`` is scoped to.
-                Defaults to ``Core.bootstrap.DEFAULT_PAPER_ACCOUNT_ID``
-                -- the same default every other one-shot CLI report
-                path already uses. Never accepted from Telegram text.
-            clock: Injectable ISO-8601 UTC-now supplier, used only for
-                ``/scan``'s required ``generated_at``. Defaults to a
-                real clock read; tests may inject a fixed string
-                supplier for determinism.
-        """
+        """``/review`` reports on ``account_id``, which never comes from the chat.
+        ``clock`` returns the time of a scan as ISO 8601 text in UTC."""
         self._manual_scan_service = manual_scan_service
         self._decision_brief_service = decision_brief_service
         self._journal_service = journal_service
@@ -260,37 +113,9 @@ class TelegramCommandExecutor:
         chat_id: Optional[str] = None,
         update_id: Optional[int] = None,
     ) -> ExecutionResult:
-        """Execute ``parsed`` and return a typed, audit-shaped result.
-
-        Never raises: any exception any underlying collaborator
-        raises is caught here and turned into an ``ERROR`` outcome
-        with the exception's message preserved in ``detail`` --
-        exactly the "service exceptions must become an explicit
-        execution error result" contract this module exists to
-        satisfy.
-
-        Args:
-            parsed: The already-parsed command, from
-                ``Business.telegram_command_router.parse_command``.
-            chat_id: The chat this command came from, passed straight
-                through onto the returned ``ExecutionResult`` for the
-                caller's own audit/reply use. Not interpreted here.
-            update_id: The Telegram ``update_id`` this command came
-                from, passed straight through the same way.
-
-        Returns:
-            An ``ExecutionResult`` whose ``outcome`` is always one of
-            ``EXECUTED`` / ``UNKNOWN_COMMAND`` / ``ERROR``.
-        """
+        """Run ``parsed``. Never raises: a service error gives an ``ERROR`` result."""
         if parsed.action != PARSE_PARSED:
-            # Covers both the router's PARSE_UNKNOWN_COMMAND (a
-            # genuinely unrecognized command word) and its own
-            # PARSE_INVALID_COMMAND (a recognized command word with
-            # the wrong arguments, e.g. a malformed "/plan"). Neither
-            # ran anything, and the audit vocabulary this module
-            # shares has no separate "malformed" bucket -- both map
-            # to the same UNKNOWN_COMMAND audit outcome, distinguished
-            # for the person only by `reply_text` (`parsed.reason`).
+            # The audit has no status for wrong arguments, so both cases use UNKNOWN_COMMAND.
             assert parsed.action in (PARSE_UNKNOWN_COMMAND, PARSE_INVALID_COMMAND)
             return ExecutionResult(
                 command=parsed.command,
@@ -305,9 +130,7 @@ class TelegramCommandExecutor:
 
         try:
             reply_text = self._dispatch(parsed)
-        except Exception as exc:  # noqa: BLE001 -- deliberately broad: any
-            # collaborator failure must become an explicit ERROR result,
-            # never an unhandled exception escaping this executor.
+        except Exception as exc:  # noqa: BLE001 -- the chat must always get an answer
             return ExecutionResult(
                 command=parsed.command,
                 success=False,
@@ -334,10 +157,6 @@ class TelegramCommandExecutor:
         )
 
     def _dispatch(self, parsed: ParsedCommand) -> str:
-        """Route one successfully-parsed command to its handler and
-        return the reply text. The only place this class's ``if``
-        chain over ``parsed.command`` exists.
-        """
         if parsed.command == "/scan":
             return self._handle_scan()
         if parsed.command == "/plan":
@@ -351,9 +170,7 @@ class TelegramCommandExecutor:
             return self._handle_health()
         if parsed.command == "/help":
             return HELP_TEXT
-        # Unreachable: SUPPORTED_COMMANDS in telegram_command_router is
-        # exactly these six, and parsed.action == PARSED implies
-        # parsed.command is one of them.
+        # Unreachable: a PARSED command is always one of the six above.
         raise AssertionError(f"unhandled supported command: {parsed.command!r}")
 
     def _handle_scan(self) -> str:
@@ -369,6 +186,10 @@ class TelegramCommandExecutor:
         return "\n".join(lines)
 
     def _handle_plan(self, symbol: str) -> str:
+        """Show the newest saved brief, or create one if there is none.
+
+        Telegram supplies no risk inputs, so a brief created here never contains a price plan.
+        """
         brief = self._decision_brief_service.get_latest_brief(symbol)
         if brief is None:
             brief = self._decision_brief_service.generate_brief(symbol, risk_inputs=None)

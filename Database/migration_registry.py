@@ -1,24 +1,8 @@
-"""Canonical migration registry (Activation 1.3).
+"""The list of all migrations, used by ``python main.py init`` and ``doctor``.
 
-Single source of truth for *which* domain migration tuples exist and
-in *what order* they must be applied. Before Activation 1.3 this list
-was declared privately inside ``Core.doctor`` (``_MIGRATION_MODULES``)
-purely for read-only diagnostics. Activation 1.3 needs the exact same
-list for a second, write-capable purpose (``python main.py init``), so
-it is moved here and both ``Core.doctor`` and ``Core.init_command``
-import it -- per the Activation 1.3 audit rule ("AUDIT BEFORE
-UNIFYING"), this is the "existing canonical migration abstraction",
-extracted rather than re-declared, so there is exactly one place this
-ordering is written down.
-
-Ordering contract: ``MIGRATION_MODULES`` is declared in the domain
-order established by the source audit (Sprint 3/4/5 STEPs, see each
-``Database.migrations_<domain>.py`` module docstring for its reserved
-version number). ``all_migrations()`` additionally sorts by
-``Migration.version`` so version order is an enforced invariant, not
-an accident of declaration order -- today the two orders coincide
-(1, 2, 3, 4, 5, 10), but a future domain added out of declaration
-order would still be applied in the correct version sequence.
+Version numbers form one sequence over all files. Never edit or renumber a migration
+that has run somewhere: add a new one with the next free number. Versions 6 and 7
+were never used.
 """
 
 from __future__ import annotations
@@ -28,12 +12,9 @@ from typing import List, Sequence, Tuple
 
 from .migrations import Migration
 
-#: domain label -> (module path, tuple-of-Migration attribute name).
-#: Every ``Database/migrations_<domain>.py`` module must be listed here
-#: (enforced by Tests/test_migration_registry_complete.py); otherwise
-#: ``python main.py init`` silently skips its tables and ``doctor``
-#: reports READY without checking them. See each module's own "Migration
-#: version allocation" comment for its reserved version numbers.
+#: (domain, module, name of the tuple of migrations). Every migrations module must be in
+#: this list. If one is missing, ``init`` skips its tables and ``doctor`` still reports
+#: READY. Tests/test_migration_registry_complete.py checks this.
 MIGRATION_MODULES: Sequence[Tuple[str, str, str]] = (
     ("watchlist", "Database.migrations_watchlist", "WATCHLIST_MIGRATIONS"),
     ("accounts", "Database.migrations_accounts", "ACCOUNTS_MIGRATIONS"),
@@ -64,13 +45,7 @@ MIGRATION_MODULES: Sequence[Tuple[str, str, str]] = (
 
 
 def all_migrations() -> List[Tuple[Migration, str]]:
-    """Return every declared :class:`Migration` across all domains as
-    ``(Migration, domain)`` pairs, sorted by ``version`` ascending.
-
-    This is the one canonical ordered migration plan every caller
-    (``python main.py init``, ``python main.py doctor``) must use --
-    never re-derive a different ordering elsewhere.
-    """
+    """Return all ``(Migration, domain)`` pairs, sorted by version."""
     entries: List[Tuple[Migration, str]] = []
     for domain, module_path, attr_name in MIGRATION_MODULES:
         module = importlib.import_module(module_path)
@@ -81,10 +56,5 @@ def all_migrations() -> List[Tuple[Migration, str]]:
 
 
 def expected_migrations() -> List[Tuple[int, str, str]]:
-    """Return ``(version, name, domain)`` for every migration declared in
-    source, across all domains, in canonical order.
-
-    Preserves the exact shape ``Core.doctor`` consumed as
-    ``_expected_migrations()`` prior to Activation 1.3.
-    """
+    """Return ``(version, name, domain)`` of every migration, sorted by version."""
     return [(migration.version, migration.name, domain) for migration, domain in all_migrations()]

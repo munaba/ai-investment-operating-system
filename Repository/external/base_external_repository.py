@@ -25,36 +25,9 @@ def _status_code(exc: BaseException) -> int | None:
 
 
 class BaseExternalRepository(BaseRepository):
-    """Contract shared by every repository backed by an external data provider.
-
-    Concrete external repositories (e.g. a future ``StockDataRepository``
-    wrapping ``yfinance``) receive their client/SDK module via constructor
-    injection and never hard-code which provider they talk to at this
-    layer -- this base class has no knowledge of ``yfinance`` or any other
-    specific provider.
-
-    Provides one protected helper, ``_call``, which invokes a
-    provider-specific callable and translates whatever it raises into a
-    ``RepositoryError`` (preserving the original exception via
-    ``from exc``/``__cause__``). No ``get_history()``, ``fetch()``, or
-    other generic/domain-shaped method is provided here -- concrete
-    repositories define their own methods and call through ``_call``.
-
-    ``health_check()`` is intentionally left abstract (inherited from
-    ``BaseRepository``, not implemented here): each external provider has
-    its own notion of "reachable" (e.g. a lightweight ping vs. a minimal
-    real request), so there is no single default that fits all of them.
-    """
+    """Base for data from an outside service. Subclasses make every request through ``_call``."""
 
     def __init__(self, client: Any) -> None:
-        """Initialize with the external client/SDK module to use, via constructor injection.
-
-        Args:
-            client: The provider-specific client/module this repository
-                calls through (e.g. a ``yfinance``-compatible module).
-                Intentionally untyped beyond ``Any`` -- this base class
-                does not know or care which provider it is.
-        """
         self._client = client
 
     def _call(
@@ -66,11 +39,14 @@ class BaseExternalRepository(BaseRepository):
         backoff_base: float = 2.0,
         **kwargs: Any,
     ) -> _T:
-        """Invoke a provider-specific callable with timeout and retry.
+        """Call ``func`` and return its result. Raises ``RepositoryError`` when it fails.
 
-        Only transient network/timeout errors are retried. Everything else
-        (ValueError, TypeError, KeyError, AttributeError, NotImplementedError,
-        RuntimeError, etc.) is raised immediately as a permanent failure.
+        Only network errors, timeouts and HTTP 408, 429 and 5xx are tried again.
+
+        Args:
+            timeout: Seconds. Passed on only when ``func`` declares a ``timeout`` parameter, so a
+                function that hides it has to set its own.
+            backoff_base: Waits 1, 2, 4... seconds between the attempts, plus up to 30%.
         """
         sig = inspect.signature(func)
         if "timeout" in sig.parameters and "timeout" not in kwargs and timeout is not None:
@@ -106,15 +82,7 @@ class BaseExternalRepository(BaseRepository):
 
     @staticmethod
     def _is_transient(exc: Exception) -> bool:
-        """Return True only for transient network/timeout errors.
-
-        Check order matters:
-        1. HTTP status code — wins over type (a 404 HTTPError is permanent).
-        2. Permanent OS error subclasses — excluded before the broad type check.
-        3. urllib.error.URLError — unwrap .reason and recurse.
-        4. Known transient type families.
-        5. OSError with a transient errno (e.g. ENETUNREACH).
-        """
+        """Whether another attempt can help. The order of the checks matters."""
         import errno  # noqa: PLC0415
         import http.client  # noqa: PLC0415
         import socket  # noqa: PLC0415
@@ -141,27 +109,25 @@ class BaseExternalRepository(BaseRepository):
             errno.ETIMEDOUT,
         }
 
-        # ── 1. HTTP status code takes precedence ──
+        # A status code says more than the error type: a 404 HTTPError is permanent.
         status = _status_code(exc)
         if status is not None:
             return status in (408, 429) or 500 <= status <= 599
 
-        # ── 2. Permanent OS error subclasses are never transient ──
+        # These are OSErrors too, but another attempt cannot fix them.
         if isinstance(exc, _PERMANENT_OS_ERRORS):
             return False
 
-        # ── 3. URLError: unwrap .reason and recurse ──
+        # URLError wraps the real error in .reason.
         if isinstance(exc, urllib.error.URLError):
             reason = exc.reason
             if isinstance(reason, BaseException):
                 return BaseExternalRepository._is_transient(reason)
             return False
 
-        # ── 4. Known transient types ──
         if isinstance(exc, _TRANSIENT_TYPES):
             return True
 
-        # ── 5. OSError with transient errno ──
         if isinstance(exc, OSError) and exc.errno in _TRANSIENT_ERRNOS:
             return True
 

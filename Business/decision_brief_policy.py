@@ -1,17 +1,7 @@
-"""``DecisionBriefPolicy`` -- Phase B ("Decision Copilot").
+"""DecisionBriefPolicy: may the latest ranking snapshot of a symbol lead to a trade plan?
 
-Pure, stateless component that inspects an existing ``RankingSnapshot``
-(and how stale it is) and decides which non-``SUCCESS`` Phase-B status
-applies, if any. Never computes a plan, never calls
-``RiskManagementService``, never persists anything, never reads a
-database or the network.
-
-Deliberately distinct from ``Orchestration.decision_policy.
-DecisionPolicy``: that component maps an autonomous-agent ``Decision``
-(action/confidence) to entry/exit permissions for the L20A pipeline. It
-is unrelated to briefs. This class does not import it, extend it, or
-reuse its name, to avoid any collision with that existing, LOCKED
-component.
+It only looks at the snapshot and its age. Prices, stop, target and position size come later, in
+``DecisionBriefService``.
 """
 
 from __future__ import annotations
@@ -22,28 +12,17 @@ from typing import Optional
 
 from Database.models import RankingSnapshot
 
-#: A snapshot older than this is considered stale for brief purposes.
-#: Mirrors the scan cadence documented for ``ManualScanService`` --
-#: intraday data older than a few hours is no longer a safe basis for
-#: a same-day entry/stop/target plan.
+#: Maximum age of a scan. Older prices are no basis for an entry, stop or target of today.
+#: ``JournalService`` uses the same limit for the age of a brief.
 DEFAULT_STALE_AFTER = timedelta(hours=6)
 
 
 @dataclass(frozen=True)
 class DecisionBriefGateResult:
-    """Outcome of ``DecisionBriefPolicy.evaluate``.
+    """Outcome of :meth:`DecisionBriefPolicy.evaluate`.
 
-    Attributes:
-        blocked_status: ``None`` if the snapshot passes every gate and
-            a plan may be attempted (``DecisionBriefService`` still
-            must successfully price the trade and pass
-            ``RiskManagementService`` for the brief to actually reach
-            ``SUCCESS``). Otherwise, one of ``DATA_STALE``,
-            ``DATA_ERROR``, ``INSUFFICIENT_DATA``, ``ANALYSIS_FAILED``,
-            ``NO_TRADE``, ``POLICY_BLOCKED`` -- the status
-            ``DecisionBriefService`` must persist as-is, with no plan.
-        reason: Human-readable explanation for ``blocked_status``,
-            ``None`` when ``blocked_status`` is ``None``.
+    ``blocked_status`` is ``None`` when a plan may be tried, otherwise ``INSUFFICIENT_DATA``,
+    ``DATA_ERROR``, ``DATA_STALE`` or ``NO_TRADE``. ``reason`` explains it.
     """
 
     blocked_status: Optional[str]
@@ -51,14 +30,7 @@ class DecisionBriefGateResult:
 
 
 class DecisionBriefPolicy:
-    """Stateless gate: ``RankingSnapshot`` -> allow-plan-attempt or a
-    concrete non-``SUCCESS`` status.
-
-    Design constraints, mirroring ``Orchestration.decision_policy.
-    DecisionPolicy``: no Database dependency, no Service dependency, no
-    Provider dependency, no LLM calls, deterministic (same snapshot +
-    same "now" always produces the same result).
-    """
+    """The gate in front of a trade plan. Only a fresh BUY passes."""
 
     def evaluate(
         self,
@@ -67,21 +39,13 @@ class DecisionBriefPolicy:
         now: Optional[datetime] = None,
         stale_after: timedelta = DEFAULT_STALE_AFTER,
     ) -> DecisionBriefGateResult:
-        """Decide whether ``snapshot`` may proceed to a risk-managed plan.
+        """Check that ``snapshot`` exists, is not an error row, is fresh and says BUY.
+
+        A pass does not mean the brief succeeds: pricing and the risk check can still fail.
 
         Args:
-            snapshot: The latest ``RankingSnapshot`` for a symbol, or
-                ``None`` if no scan has ever recorded one.
-            now: Current time for staleness comparison. Defaults to
-                real UTC now.
-            stale_after: Maximum snapshot age before it is considered
-                stale.
-
-        Returns:
-            A :class:`DecisionBriefGateResult`. ``blocked_status is
-            None`` means every gate passed here -- it does NOT mean
-            the brief will be ``SUCCESS``; pricing and
-            ``RiskManagementService`` still have to succeed.
+            snapshot: latest snapshot of the symbol, ``None`` if it was never scanned.
+            now: timezone-aware, default the current UTC time.
         """
         if now is None:
             now = datetime.now(timezone.utc)
