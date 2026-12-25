@@ -3,15 +3,18 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from Services.decision_brief_service import RiskInputs
 
+from Business.factor_model import IDX
 from Business.forex_pip_policy import SUPPORTED_PIP_VALUE_PAIRS, _normalize_pair
 from Business.idx_market_calendar import (
     POST_CLOSE_END,
@@ -31,6 +34,7 @@ from Core.composition_root import build_application
 from Core.doctor import run_doctor_command
 from Core.exceptions import RepositoryError, ValidationError
 from Core.init_command import run_init
+from Core.init_crypto_command import run_init_crypto
 from Core.init_forex_command import run_init_forex
 from Core.init_us_command import run_init_us
 from Core.logger import get_logger
@@ -259,6 +263,10 @@ def _run_watchlist_add(app, tickers: list[str]) -> int:
         print("Usage: python main.py watchlist add TICKER [TICKER ...]")
         return 1
     normalized = [t.upper() for t in tickers]
+    invalid = [t for t in normalized if not re.fullmatch(r"[A-Z0-9][A-Z0-9./=-]{0,11}", t)]
+    if invalid:
+        print(f"Not a ticker, nothing added: {', '.join(invalid)}")
+        return 1
     for ticker in normalized:
         app.watchlist_repository.add(ticker)
     print(f"Added to watchlist: {', '.join(normalized)}")
@@ -296,10 +304,26 @@ def _run_watchlist_remove(app, tickers: list[str]) -> int:
         print("Usage: python main.py watchlist remove TICKER [TICKER ...]")
         return 1
     normalized = [t.upper() for t in tickers]
-    for ticker in normalized:
+    present = set(app.watchlist_repository.list_all())
+    removed = [t for t in normalized if t in present]
+    missing = [t for t in normalized if t not in present]
+    for ticker in removed:
         app.watchlist_repository.remove(ticker)
-    print(f"Removed from watchlist: {', '.join(normalized)}")
-    return 0
+    if removed:
+        print(f"Removed from watchlist: {', '.join(removed)}")
+    if missing:
+        print(f"Not on the watchlist: {', '.join(missing)}")
+    return 1 if missing else 0
+
+
+def _strict_options(argv: list[str], *allowed: str) -> Optional[dict[str, str]]:
+    """``--flag value`` pairs as a dict, or ``None`` if anything else was typed.
+
+    A flag that is silently skipped does the opposite of what the user asked:
+    ``scheduler idx-tick --dry-run`` used to run a real tick.
+    """
+    options = dict(zip(argv[::2], argv[1::2]))
+    return None if len(argv) % 2 or set(options) - set(allowed) else options
 
 
 def _run_v2_command(app, argv: list[str]) -> int:
@@ -327,9 +351,8 @@ def _run_v2_command(app, argv: list[str]) -> int:
     if not argv or argv[0] != "rank":
         print(usage)
         return 2
-    args = argv[1:]
-    options = dict(zip(args[::2], args[1::2]))
-    if len(args) % 2 or set(options) - {"--market", "--as-of"} or options.get("--market") not in MARKETS:
+    options = _strict_options(argv[1:], "--market", "--as-of")
+    if options is None or options.get("--market") not in MARKETS:
         print(usage)
         return 2
     market = MARKETS[options["--market"]]
@@ -775,18 +798,11 @@ def _run_scan_command(app, argv: list[str]) -> int:
     prints the persisted per-ticker snapshot rows (including any
     ``DATA_ERROR`` ticker) via ``_print_scan_snapshot_rows``.
     """
-    market = None
-    i = 0
-    while i < len(argv):
-        if argv[i] == "--market" and i + 1 < len(argv):
-            market = argv[i + 1]
-            i += 2
-        else:
-            i += 1
-
-    if market is None:
+    options = _strict_options(argv, "--market")
+    if not options:
         print("Usage: python main.py scan --market idx|us|forex")
         return 1
+    market = options["--market"]
     normalized_market = market.lower()
     if normalized_market not in ("idx", "us", "forex"):
         print(f"Unsupported market: {market!r} (supported: 'idx', 'us', 'forex')")
@@ -807,6 +823,17 @@ def _run_scan_command(app, argv: list[str]) -> int:
     # effect behind for whatever runs next -- IDX's own
     # ``scan --market idx`` behavior is unchanged (still resolves to
     # the "idx" branch, same as when this variable was never touched).
+    if normalized_market != "idx":
+        # There is one watchlist and one scan history. BBCA is also a US ticker
+        # (of a different company), so its row would be stored as Bank BCA.
+        idx_stocks = sorted(set(app.watchlist_repository.list_all()) & set(IDX.universe))
+        if idx_stocks:
+            print(
+                f"The watchlist holds IDX stocks ({', '.join(idx_stocks)}). A {normalized_market} scan would look up "
+                "other companies with the same code and store them in the IDX history. Not scanned."
+            )
+            return 1
+
     previous_market = os.environ.get("AIOS_MARKET")
     os.environ["AIOS_MARKET"] = normalized_market
     try:
@@ -1897,6 +1924,9 @@ def _run_scheduler_tick_command(app, argv: list[str]) -> int:
     if not argv or argv[0] != "tick":
         print("Usage: python main.py scheduler tick")
         return 1
+    if argv[1:]:
+        print(f"Unknown tick argument(s): {argv[1:]!r}. Usage: python main.py scheduler tick")
+        return 1
 
     host = AutonomousHost()
     context = object()
@@ -1977,15 +2007,11 @@ def _run_scheduler_idx_tick_command(app, argv: list[str]) -> int:
     scheduler's own idempotency/backoff state is what makes repeated
     invocations safe, not anything this command does).
     """
-    now_raw: Optional[str] = None
-    i = 0
-    while i < len(argv):
-        if argv[i] == "--now" and i + 1 < len(argv):
-            now_raw = argv[i + 1]
-            i += 2
-        else:
-            i += 1
-
+    options = _strict_options(argv, "--now")
+    if options is None:
+        print(f"Unknown idx-tick argument(s): {argv!r}. Usage: python main.py scheduler idx-tick [--now ISO-8601]")
+        return 1
+    now_raw = options.get("--now")
     if now_raw is not None:
         try:
             now = datetime.fromisoformat(now_raw)
@@ -2010,35 +2036,22 @@ def _run_scheduler_simulate_day_command(app, argv: list[str]) -> int:
     ``interval_minutes`` step, from the IDX pre-market open through
     the post-close window on ``--date`` (IDX-local/Asia-Jakarta,
     via the same ``PRE_MARKET_OPEN``/``POST_CLOSE_END`` boundaries
-    ``Business.idx_market_calendar`` already defines) -- a full-day
-    dry run of the real, unmodified scheduler against whatever
-    real/fake collaborators this process's ``app`` was built with.
+    ``Business.idx_market_calendar`` already defines). A dry run: the
+    dispatch below builds ``app`` on a throwaway copy of the database,
+    and notifications are printed instead of sent.
     Every simulated moment is still a real, explicit caller-supplied
     ``now`` passed straight to ``tick()`` -- no internal clock, no new
     scheduling logic; this command only generates the sequence of
     ``now`` values an operator would otherwise have to pass to
     ``idx-tick`` one at a time.
     """
-    date_raw: Optional[str] = None
-    interval_minutes = 5
-    i = 0
-    while i < len(argv):
-        if argv[i] == "--date" and i + 1 < len(argv):
-            date_raw = argv[i + 1]
-            i += 2
-        elif argv[i] == "--interval-minutes" and i + 1 < len(argv):
-            try:
-                interval_minutes = int(argv[i + 1])
-            except ValueError:
-                print(f"Invalid --interval-minutes value {argv[i + 1]!r}: expected an integer")
-                return 1
-            i += 2
-        else:
-            i += 1
-
-    if interval_minutes <= 0:
+    options = _strict_options(argv, "--date", "--interval-minutes")
+    interval_raw = (options or {}).get("--interval-minutes", "5")
+    if options is None or not interval_raw.isdigit() or int(interval_raw) == 0:
         print("Usage: python main.py scheduler simulate-day [--date YYYY-MM-DD] [--interval-minutes N] (N must be > 0)")
         return 1
+    date_raw = options.get("--date")
+    interval_minutes = int(interval_raw)
 
     calendar = load_idx_market_calendar()
     if date_raw is not None:
@@ -2062,7 +2075,10 @@ def _run_scheduler_simulate_day_command(app, argv: list[str]) -> int:
         tick_count += 1
         moment += step
 
-    print(f"scheduler simulate-day: {tick_count} tick(s) simulated for {target_date.isoformat()}")
+    print(
+        f"scheduler simulate-day: {tick_count} tick(s) simulated for {target_date.isoformat()} "
+        "on a throwaway database copy; nothing was sent"
+    )
     return 0
 
 
@@ -2076,16 +2092,17 @@ def _run_scheduler_status_command(app, argv: list[str]) -> int:
     lets that service derive "today" itself (its own documented
     default), never recomputed here.
     """
-    date_raw: Optional[str] = None
-    i = 0
-    while i < len(argv):
-        if argv[i] == "--date" and i + 1 < len(argv):
-            date_raw = argv[i + 1]
-            i += 2
-        else:
-            i += 1
+    options = _strict_options(argv, "--date")
+    if options is None:
+        print(f"Unknown status argument(s): {argv!r}. Usage: python main.py scheduler status [--date YYYY-MM-DD]")
+        return 1
+    try:
+        date.fromisoformat(options.get("--date", "2000-01-01"))
+    except ValueError:
+        print(f"Invalid --date value {options['--date']!r}: expected YYYY-MM-DD")
+        return 1
 
-    snapshot = app.health_audit_service.get_snapshot(trading_date=date_raw)
+    snapshot = app.health_audit_service.get_snapshot(trading_date=options.get("--date"))
     _print_scheduler_status_snapshot(snapshot)
     return 0
 
@@ -2848,18 +2865,13 @@ def _run_journal_decision_command(app, decision: str, argv: list[str]) -> int:
         print(f"BRIEF_ID must be an integer, got {argv[0]!r}.")
         return 1
 
-    note = None
-    rest = argv[1:]
-    i = 0
-    while i < len(rest):
-        if rest[i] == "--note" and i + 1 < len(rest):
-            note = rest[i + 1]
-            i += 2
-            continue
-        i += 1
+    options = _strict_options(argv[1:], "--note")
+    if options is None:
+        print(f"Usage: python main.py journal {decision.lower()} BRIEF_ID [--note \"...\"]")
+        return 1
 
     try:
-        entry = app.journal_service.record_decision(brief_id, decision, note=note)
+        entry = app.journal_service.record_decision(brief_id, decision, note=options.get("--note"))
     except ValueError as exc:
         print(str(exc))
         return 1
@@ -2876,8 +2888,12 @@ def _run_journal_close_command(app, argv: list[str]) -> int:
     already-ACCEPTED TAKE journal entry. Never creates or touches a
     paper order, ``Trade``, or ``Position``.
     """
+    usage = (
+        "Usage: python main.py journal close ENTRY_ID --outcome OPEN|CLOSED_WIN|CLOSED_LOSS|CLOSED_BREAKEVEN "
+        "--exit-price P (required unless OPEN)"
+    )
     if not argv:
-        print("Usage: python main.py journal close ENTRY_ID --outcome STATUS [--exit-price P]")
+        print(usage)
         return 1
 
     try:
@@ -2886,24 +2902,16 @@ def _run_journal_close_command(app, argv: list[str]) -> int:
         print(f"ENTRY_ID must be an integer, got {argv[0]!r}.")
         return 1
 
-    outcome_status = None
-    exit_price = None
-    rest = argv[1:]
-    i = 0
-    while i < len(rest):
-        if rest[i] == "--outcome" and i + 1 < len(rest):
-            outcome_status = rest[i + 1]
-            i += 2
-            continue
-        if rest[i] == "--exit-price" and i + 1 < len(rest):
-            try:
-                exit_price = float(rest[i + 1])
-            except ValueError:
-                print(f"--exit-price must be a number, got {rest[i + 1]!r}.")
-                return 1
-            i += 2
-            continue
-        i += 1
+    options = _strict_options(argv[1:], "--outcome", "--exit-price")
+    if options is None:
+        print(usage)
+        return 1
+    outcome_status = options.get("--outcome")
+    try:
+        exit_price = float(options["--exit-price"]) if "--exit-price" in options else None
+    except ValueError:
+        print(f"--exit-price must be a number, got {options['--exit-price']!r}.")
+        return 1
 
     if outcome_status is None:
         print("Missing required flag: --outcome (OPEN|CLOSED_WIN|CLOSED_LOSS|CLOSED_BREAKEVEN)")
@@ -3341,7 +3349,9 @@ def _parse_paper_order_args(
             symbol = argv[i]
             i += 1
         else:
-            i += 1
+            # A mistyped flag (``--stoploss``) must not become an order without it.
+            print(f"Unknown or incomplete option: {argv[i]}")
+            return None, None, market, None, None
     return symbol, value, market, executed_at, stop_loss_raw
 
 
@@ -3441,7 +3451,7 @@ def _run_paper_buy_command(app, argv: list[str]) -> int:
     except ValueError:
         print(f"Invalid --allocation value: {allocation_raw!r} (must be a number, e.g. 0.05 for 5%)")
         return 1
-    if allocation <= 0:
+    if not (math.isfinite(allocation) and allocation > 0):
         print(f"Invalid --allocation value: {allocation} (must be > 0)")
         return 1
 
@@ -3916,6 +3926,27 @@ def _run_trades_command(app, argv: list[str]) -> int:
     return 0
 
 
+def _run_repl_line(app, user_input: str) -> None:
+    parts = user_input.split()
+    if parts and parts[0] == "auto":
+        if len(parts) not in (2, 3) or not (parts[2:] or ["1"])[0].isdigit():
+            print("Usage: auto TICKER [ITERATIONS]")
+            return
+        # Uses app.autonomous_agent -> the active provider: validate
+        # only here, right before the command that needs it.
+        validate_runtime_environment()
+        _run_autonomous(app, parts[1], int((parts[2:] or ["1"])[0]))
+        return
+    if user_input == "scan":
+        # No provider dependency -- must run even when
+        # GEMINI_API_KEY/OLLAMA_HOST is unset (Activation 1.5, Section 3).
+        _run_manual_scan(app)
+        return
+    # Falls through to app.agent.chat(), which uses the active provider.
+    validate_runtime_environment()
+    print(app.agent.chat(user_input))
+
+
 def main() -> None:
     # Activation 1.5 LOCKED DECISION OVERRIDE (supersedes the Stage 9.4
     # contract): validation occurs at the command boundary, not at
@@ -3946,24 +3977,12 @@ def main() -> None:
                 break
             if not user_input:
                 continue
-            if user_input.startswith("auto "):
-                # Uses app.autonomous_agent -> the active provider: validate
-                # only here, right before the command that needs it.
-                validate_runtime_environment()
-                parts = user_input.split()
-                ticker = parts[1]
-                iterations = int(parts[2]) if len(parts) > 2 else 1
-                _run_autonomous(app, ticker, iterations)
-                continue
-            if user_input == "scan":
-                # No provider dependency -- must run even when
-                # GEMINI_API_KEY/OLLAMA_HOST is unset (Activation 1.5, Section 3).
-                _run_manual_scan(app)
-                continue
-            # Falls through to app.agent.chat(), which uses the active provider.
-            validate_runtime_environment()
-            reply = app.agent.chat(user_input)
-            print(reply)
+            try:
+                _run_repl_line(app, user_input)
+            except Exception as exc:  # noqa: BLE001 -- one bad line must not end the session
+                logger.error("Interactive command failed", exc_info=True)
+                print(f"Error: {exc}")
+                app.agent.reset()  # after an error the agent refuses every further message
 
 
 def _extract_cli_market(argv: list[str]) -> str:
@@ -4049,6 +4068,8 @@ if __name__ == "__main__":
     # "--market forex" into "scan"/"paper buy"/"paper sell", which
     # remain unchanged and still reject "forex" as an unsupported
     # market (see those commands' own market allowlists below).
+    if len(sys.argv) > 1 and sys.argv[1] == "init-crypto":
+        sys.exit(run_init_crypto())
     if len(sys.argv) > 1 and sys.argv[1] == "init-forex":
         sys.exit(run_init_forex())
     # Activation 7 FIX blocker 3: "python main.py backup" has the same
@@ -4213,6 +4234,12 @@ if __name__ == "__main__":
     # falling into the REPL. Manual trigger only -- no background
     # scheduling, no daemon, no cron is introduced by this dispatch.
     if len(sys.argv) > 1 and sys.argv[1] == "scheduler":
+        if sys.argv[2:3] == ["simulate-day"]:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as _tmp:
+                os.environ["DB_PATH"] = str(create_backup(DatabaseConfig.from_env().db_path, Path(_tmp)))
+                with build_application() as _app:
+                    _app.notification_manager.notify = lambda event: print(f"  would notify: {event.title}")
+                    sys.exit(_run_scheduler_command(_app, sys.argv[2:]))
         with build_application() as _app:
             sys.exit(_run_scheduler_command(_app, sys.argv[2:]))
     # Phase E Task 6 ("Wire the existing Telegram inbound control
@@ -4259,4 +4286,13 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "decision-copilot":
         with build_application() as _app:
             sys.exit(_run_decision_copilot_command(_app, sys.argv[2:]))
+    if len(sys.argv) > 1:
+        # Without this a typo such as "bakcup" silently opened the chat prompt.
+        print(
+            f"Unknown command: {sys.argv[1]!r}. Commands: account backup brief decision-copilot doctor init "
+            "init-crypto init-forex init-us journal lesson observation-window orders paper portfolio preference "
+            "previous-decision recommendation report risk-limits scan scheduler strategy-note sustained-use-final "
+            "telegram trades v2 watchlist (no command: interactive chat)"
+        )
+        sys.exit(2)
     main()

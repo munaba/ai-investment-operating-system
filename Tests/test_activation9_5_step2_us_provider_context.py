@@ -200,13 +200,14 @@ def main() -> int:
         app.manual_scan_service._watchlist_scanner = _TwoMarketWatchlistScanner()
 
         app.watchlist_repository.add(US_SYMBOL)
-        app.watchlist_repository.add(IDX_SYMBOL)
 
         recorded_calls: List[Tuple[str, str, Optional[str]]] = []
         market_price_tool_module._fetch_real_prices = _build_spy_fetch_real_prices(recorded_calls)
 
         scan_rc = cli._run_scan_command(app, ["--market", "us"])
         check(scan_rc == 0, "scan (seeding both AAPL and BBCA snapshots) exited 0")
+        # Only now: a US scan is refused while the watchlist holds an IDX stock.
+        app.watchlist_repository.add(IDX_SYMBOL)
 
         # ------------------------------------------------------------
         # A + C -- US BUY provider symbol, and US post-trade snapshot

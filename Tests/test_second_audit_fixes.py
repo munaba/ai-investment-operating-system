@@ -47,6 +47,33 @@ def test_unchanged_scan_stays_silent_after_the_rate_limit_has_passed() -> None:
 
 # --- command line ------------------------------------------------------------
 
+def test_us_scan_is_refused_while_the_watchlist_holds_idx_stocks(app, capsys, monkeypatch) -> None:
+    app.watchlist_repository.add("BBCA")
+    monkeypatch.setattr(app.manual_scan_service, "run_scan", lambda at: pytest.fail("must not scan"))
+    assert main._run_scan_command(app, ["--market", "us"]) == 1
+    assert "BBCA" in capsys.readouterr().out
+
+
+def test_watchlist_accepts_only_tickers_and_tells_what_it_removed(app, capsys) -> None:
+    assert main._run_watchlist_command(app, ["add", "BBCA", "b@d"]) == 1
+    assert app.watchlist_repository.list_all() == []
+    assert main._run_watchlist_command(app, ["add", "bbca", "BRK-B", "BTC-USD", "EUR/USD"]) == 0
+    capsys.readouterr()
+    assert main._run_watchlist_command(app, ["remove", "BBCA", "NOPE"]) == 1
+    out = capsys.readouterr().out
+    assert "Removed from watchlist: BBCA" in out and "Not on the watchlist: NOPE" in out
+
+
+@pytest.mark.parametrize("command, argv, text", [
+    (main._run_scheduler_command, ["tick", "--dry-run"], "Unknown tick argument"),
+    (main._run_scheduler_command, ["status", "--date", "nope"], "Invalid --date"),
+    (main._run_paper_command, ["buy", "BBCA", "--allocation", "nan"], "Invalid --allocation"),
+])
+def test_bad_values_are_refused_without_a_traceback(app, capsys, command, argv, text) -> None:
+    assert command(app, argv) == 1
+    assert text in capsys.readouterr().out
+
+
 def test_live_secrets_are_not_visible_to_tests() -> None:
     from Core.config import config
 
