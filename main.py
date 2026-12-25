@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sys
 import tempfile
 import uuid
@@ -31,6 +32,7 @@ from Core.bootstrap import (
     DEFAULT_US_ACCOUNT_ID,
 )
 from Core.composition_root import build_application
+from Core.config import config
 from Core.doctor import run_doctor_command
 from Core.exceptions import RepositoryError, ValidationError
 from Core.init_command import run_init
@@ -923,6 +925,18 @@ def _run_backup_command(argv: list[str]) -> int:
         # Only after the new backup verified: a failed run never deletes old ones.
         pruned = prune_backups(db_config.db_path, keep)
         print(f"  retention: kept newest {keep}, deleted {len(pruned)}")
+    mirror = config.get_str("BACKUP_MIRROR_DIR")
+    if mirror:
+        # The verified local backup counts as success either way. This is the
+        # last line printed, which the tick wrapper sends to Telegram.
+        try:
+            Path(mirror).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(backup_path, mirror)
+            if keep is not None:
+                prune_backups(db_config.db_path, keep, Path(mirror))
+            print(f"  mirror : copied to {mirror}")
+        except OSError as exc:
+            print(f"  mirror : FAILED ({exc}); the local backup is fine")
     return 0
 
 

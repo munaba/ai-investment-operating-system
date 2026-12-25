@@ -46,6 +46,30 @@ def test_prune_without_backup_dir_is_a_no_op(tmp_path: Path) -> None:
     assert prune_backups(tmp_path / "x.db", keep=3) == []
 
 
+def test_backup_is_copied_to_the_mirror_and_a_broken_mirror_does_not_fail_it(tmp_path, monkeypatch, capsys) -> None:
+    import main
+
+    db = tmp_path / "live.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE t (x INTEGER)")
+    conn.close()
+    mirror = tmp_path / "other-disk" / "aios"
+    mirror.mkdir(parents=True)
+    old = _touch(mirror, "live_20261101T090000Z.db")
+    monkeypatch.setenv("DB_PATH", str(db))
+    monkeypatch.setenv("BACKUP_MIRROR_DIR", str(mirror))
+
+    assert main._run_backup_command(["--keep", "1"]) == 0
+    local = [p for p in (tmp_path / "backups").iterdir()]
+    assert [p.name for p in mirror.iterdir()] == [p.name for p in local] and not old.exists()
+    assert next(mirror.iterdir()).read_bytes() == local[0].read_bytes()
+
+    monkeypatch.setenv("BACKUP_MIRROR_DIR", str(db))  # a file, not a folder
+    capsys.readouterr()
+    assert main._run_backup_command([]) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("  mirror : FAILED")
+
+
 def test_backup_command_with_keep_creates_verifies_and_prunes(tmp_path: Path) -> None:
     db = tmp_path / "live.db"
     with sqlite3.connect(db) as conn:
