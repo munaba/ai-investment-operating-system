@@ -35,6 +35,7 @@ Run directly with
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -456,6 +457,7 @@ def scenario_i_idx_regression():
 
 
 def main() -> int:
+    os.environ["AIOS_MARKET"] = "forex"  # as main.py sets it for --market forex
     scenario_a_buy_insufficient_margin()
     scenario_b_buy_exact_margin()
     scenario_c_buy_spare_margin()

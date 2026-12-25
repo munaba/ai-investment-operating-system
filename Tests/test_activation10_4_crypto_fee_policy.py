@@ -104,16 +104,11 @@ def check(condition: bool, description: str) -> None:
 # ---------------------------------------------------------------------------
 # NOTE -- AIOS paper-market constraints, not exchange claims (see
 # Business.crypto_fee_policy module docstring). BTC-USD default:
-# maker_fee_rate=0.10, taker_fee_rate=0.20 -- flat per-trade
-# placeholder AMOUNTS (account-currency units), not a percentage
-# multiplied against notional (see that module's "rate naming, no
-# amount * rate formula" note -- this mirrors every other market's
-# fee/tax placeholder in this codebase, e.g.
-# Business.execution_policy_config.ExecutionPolicy).
+# maker_fee_rate=0.001, taker_fee_rate=0.002, fractions of the order value.
 # ---------------------------------------------------------------------------
 
-DEFAULT_MAKER_FEE = 0.10
-DEFAULT_TAKER_FEE = 0.20
+DEFAULT_MAKER_FEE = 0.001
+DEFAULT_TAKER_FEE = 0.002
 
 CRYPTO_ACCOUNT_ID = "crypto-fee-policy-test-id"
 CRYPTO_SYMBOL = "BTC-USD"
@@ -312,7 +307,7 @@ def scenario_taker_buy():
             os.environ.pop("AIOS_MARKET", None)
 
         check(isinstance(trade, Trade), "C: submit_order() returns a Trade instance")
-        expected_fee = DEFAULT_TAKER_FEE  # flat per-trade placeholder amount, not rate * notional
+        expected_fee = DEFAULT_TAKER_FEE * 0.1 * CRYPTO_PRICE
         check(abs(trade.fee - expected_fee) < 1e-9, f"C: Trade.fee == taker fee ({expected_fee}), got {trade.fee}")
         check(trade.tax == 0.0, "C: Trade.tax == 0.0 for crypto (no sell-tax leg)")
 
@@ -356,7 +351,7 @@ def scenario_taker_sell():
             os.environ.pop("AIOS_MARKET", None)
 
         check(isinstance(sell_trade, Trade), "D: valid crypto SELL accepted")
-        expected_fee = DEFAULT_TAKER_FEE  # flat per-trade placeholder amount, not rate * notional
+        expected_fee = DEFAULT_TAKER_FEE * 0.5 * CRYPTO_PRICE
         check(
             abs(sell_trade.fee - expected_fee) < 1e-9,
             f"D: SELL Trade.fee == taker fee ({expected_fee}), got {sell_trade.fee}",
@@ -373,21 +368,21 @@ def scenario_maker_selection():
     print("\n[Scenario E] maker fee can be selected via the actual internal representation")
     execution_policy = load_execution_policy()
 
-    taker_fee, taker_tax = resolve_fee_tax("crypto", "BUY", execution_policy, symbol=CRYPTO_SYMBOL)
-    check(taker_fee == DEFAULT_TAKER_FEE, "E: resolve_fee_tax default execution_liquidity resolves taker fee")
+    taker_fee, taker_tax = resolve_fee_tax("crypto", "BUY", execution_policy, 1_000.0, symbol=CRYPTO_SYMBOL)
+    check(taker_fee == DEFAULT_TAKER_FEE * 1_000.0, "E: resolve_fee_tax default execution_liquidity resolves taker fee")
 
     maker_fee, maker_tax = resolve_fee_tax(
-        "crypto", "BUY", execution_policy, symbol=CRYPTO_SYMBOL, execution_liquidity=MAKER
+        "crypto", "BUY", execution_policy, 1_000.0, symbol=CRYPTO_SYMBOL, execution_liquidity=MAKER
     )
-    check(maker_fee == DEFAULT_MAKER_FEE, "E: resolve_fee_tax(execution_liquidity=MAKER) resolves maker fee")
+    check(maker_fee == DEFAULT_MAKER_FEE * 1_000.0, "E: resolve_fee_tax(execution_liquidity=MAKER) resolves maker fee")
     check(maker_tax == 0.0 and taker_tax == 0.0, "E: crypto tax is 0.0 regardless of liquidity side")
     check(maker_fee != taker_fee, "E: maker and taker fees are independently selectable and distinct")
 
     # SELL side too -- maker/taker applies symmetrically (Requirement 4).
     maker_sell_fee, _ = resolve_fee_tax(
-        "crypto", "SELL", execution_policy, symbol=CRYPTO_SYMBOL, execution_liquidity=MAKER
+        "crypto", "SELL", execution_policy, 1_000.0, symbol=CRYPTO_SYMBOL, execution_liquidity=MAKER
     )
-    check(maker_sell_fee == DEFAULT_MAKER_FEE, "E: maker fee also selectable on SELL side")
+    check(maker_sell_fee == DEFAULT_MAKER_FEE * 1_000.0, "E: maker fee also selectable on SELL side")
 
     # Direct policy-object-level proof as well (no PaperTradingEngine
     # involvement at all) -- this IS the "testable without a fake
@@ -428,7 +423,7 @@ def scenario_pretrade_execution_consistency():
             abs(actual_cash_delta - expected_cash_delta) < 1e-9,
             "F: cash debited == gross_value + Trade.fee + Trade.tax (pre-trade and persisted fee agree)",
         )
-        check(trade.fee == DEFAULT_TAKER_FEE, "F: persisted Trade.fee matches expected taker fee")
+        check(abs(trade.fee - DEFAULT_TAKER_FEE * gross_value) < 1e-9, "F: persisted Trade.fee matches expected taker fee")
 
 
 # ---------------------------------------------------------------------------
@@ -455,7 +450,7 @@ def scenario_fee_isolation_from_idx():
             finally:
                 os.environ.pop("AIOS_MARKET", None)
 
-        expected_fee = DEFAULT_TAKER_FEE  # crypto flat taker fee amount, NOT the IDX rate
+        expected_fee = DEFAULT_TAKER_FEE * 0.1 * CRYPTO_PRICE
         check(
             abs(trade.fee - expected_fee) < 1e-9,
             f"G: crypto Trade.fee unaffected by non-zero IDX EXECUTION_*_RATE (expected {expected_fee}, "
@@ -491,7 +486,7 @@ def scenario_fee_isolation_from_us():
             finally:
                 os.environ.pop("AIOS_MARKET", None)
 
-        expected_fee = DEFAULT_TAKER_FEE  # crypto flat taker fee amount, NOT the US rate
+        expected_fee = DEFAULT_TAKER_FEE * 0.1 * CRYPTO_PRICE
         check(
             abs(trade.fee - expected_fee) < 1e-9,
             f"H: crypto Trade.fee unaffected by non-zero US_COMMISSION_RATE (expected {expected_fee}, "
@@ -531,7 +526,7 @@ def scenario_idx_regression():
             finally:
                 os.environ.pop("AIOS_MARKET", None)
 
-        expected_fee = 0.001  # EXECUTION_BUY_FEE_RATE is a flat per-trade amount, not rate * notional
+        expected_fee = 0.001 * 100.0 * 9500.0
         check(isinstance(trade, Trade), "I: IDX order accepted")
         check(
             abs(trade.fee - expected_fee) < 1e-9,
@@ -569,7 +564,7 @@ def scenario_us_regression():
             finally:
                 os.environ.pop("AIOS_MARKET", None)
 
-        expected_fee = 0.002  # US_COMMISSION_RATE is a flat per-trade amount, not rate * notional
+        expected_fee = 0.002 * 10.0 * 190.0
         check(isinstance(trade, Trade), "J: US order accepted")
         check(
             abs(trade.fee - expected_fee) < 1e-9,
@@ -636,7 +631,7 @@ def scenario_fee_charged_once():
 
         account_after = repos["account"].get_by_id(CRYPTO_ACCOUNT_ID)
         gross_value = 0.3 * CRYPTO_PRICE
-        expected_fee = DEFAULT_TAKER_FEE  # flat per-trade placeholder amount, not rate * notional
+        expected_fee = DEFAULT_TAKER_FEE * 0.3 * CRYPTO_PRICE
         actual_delta = account_before.cash - account_after.cash
 
         # If fee were double-charged, actual_delta would be

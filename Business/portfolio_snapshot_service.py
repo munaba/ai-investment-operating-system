@@ -87,7 +87,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from Business.maximum_drawdown_engine import MaximumDrawdownEngine
-from Business.unrealized_pnl_engine import UnrealizedPnLEngine
+from Business.unrealized_pnl_engine import UnrealizedPnLEngine, signed_quantity
 from Core.exceptions import ValidationError
 from Database.models import PortfolioSnapshot
 from Database.position_constants import POSITION_STATUSES
@@ -198,7 +198,7 @@ class PortfolioSnapshotService:
         valuation_statuses = []
         for position in open_positions:
             result = self._unrealized_pnl_engine.calculate(position)
-            market_value += result.market_price * result.quantity
+            market_value += result.market_price * signed_quantity(position)
             unrealized_pnl += result.unrealized_pnl
             if result.valuation_status is not None:
                 valuation_statuses.append(result.valuation_status)

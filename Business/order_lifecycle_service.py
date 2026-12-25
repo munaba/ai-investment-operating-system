@@ -117,6 +117,7 @@ _VALID_ACTIONS = ("BUY", "SELL")
 _ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     "NEW": frozenset({"VALIDATED", "REJECTED"}),
     "VALIDATED": frozenset({"PENDING"}),
+    "PENDING": frozenset({"REJECTED"}),  # execution failed and was rolled back
 }
 
 

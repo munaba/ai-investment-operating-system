@@ -59,22 +59,8 @@ This STEP does NOT touch cash, account balance, position, portfolio
 value, realized P/L, unrealized P/L, fee, or tax computation -- all of
 that is reserved for later Sprint 4 STEPs (none of which exist yet).
 
-``fee``/``tax`` (updated, Activation 3.3 STEP 2): this service still
-does not know any fee/tax *formula* and never will until a dedicated
-Fee/Tax Policy STEP exists -- this STEP does not compute a fee or a
-tax from anything. What changed is *where* the placeholder value comes
-from: instead of the bare literals ``0.0``/``0.0`` written directly at
-the call site, this service now reads
-``self._execution_policy.buy_fee_rate``/``sell_fee_rate`` (by
-``order.action``) and ``self._execution_policy.sell_tax_rate`` (BUY
-has no tax leg on IDX) from the canonical
-``Business.execution_policy_config.ExecutionPolicy`` passed into its
-constructor. The default policy's rates are all ``0.0``, so every
-``Trade`` this service creates today still carries ``fee=0.0``/
-``tax=0.0`` -- byte-for-byte the same runtime value as before this
-STEP, just sourced from one canonical place instead of a scattered
-literal. ``TradeRepository``'s already-LOCKED signature/schema/
-migration is unchanged by this STEP.
+``fee``/``tax`` are amounts in account currency, computed by
+``Business.us_market_policy.resolve_fee_tax()`` as rate * order value.
 
 ``executed_at`` (LOCKED, mirrors ``TradeRepository``): supplied by
 the caller. This service never generates a timestamp itself.
@@ -134,8 +120,7 @@ class ExecutionService:
             trade_repository: Used to create the resulting ``Trade``.
                 Stored by reference only.
             execution_policy: Canonical ``ExecutionPolicy`` (Activation
-                3.3) this service reads its ``fee``/``tax`` placeholder
-                values from. Defaults to
+                3.3) this service reads its fee/tax rates from. Defaults to
                 ``Business.execution_policy_config.
                 load_execution_policy()`` when not supplied -- mirrors
                 ``Business.ranking_engine.RankingEngine``'s
@@ -183,35 +168,12 @@ class ExecutionService:
                 details={"order_id": order_id, "status": order.status},
             )
 
-        # Activation 9.3 STEP 1: fee/tax are resolved via the shared
-        # ``Business.us_market_policy.resolve_fee_tax()`` selection
-        # function -- the same one ``PaperTradingEngine`` gate 8
-        # already called moments earlier for this same order, using
-        # the same market/action inputs, so the fee/tax actually
-        # persisted here is guaranteed to match what gate 8 used for
-        # its required-cash calculation (Requirement 4). ``market`` is
-        # read the same way ``PaperTradingEngine`` gates 6/13 already
-        # read it (``os.getenv("AIOS_MARKET", "idx")``) -- this
-        # service still has no ``AIOS_MARKET``-aware constructor
-        # collaborator; the read happens once, here, at call time.
-        # For ``market == "us"`` this now reads ``USFeePolicy``
-        # instead of silently falling back to IDX's
-        # ``self._execution_policy`` (the leak the 9.3 audit found);
-        # for every other market (``"idx"``, ``"crypto"``) this is
-        # byte-for-byte the same ``self._execution_policy`` lookup
-        # this service already performed before this STEP.
-        # Activation 10.4 (additive): `symbol` is passed through so
-        # market == "crypto" orders resolve fee/tax from
-        # Business.crypto_fee_policy.CryptoFeePolicy (via
-        # resolve_fee_tax) instead of silently falling back to IDX's
-        # self._execution_policy -- see that function's own docstring
-        # for the full rationale. `execution_liquidity` is left at its
-        # default (taker), matching every current order this service
-        # ever executes (no maker-capable order type exists yet -- see
-        # Business.crypto_fee_policy module docstring). market in
-        # ("idx", "us") are completely unaffected.
+        # Same call ``PaperTradingEngine`` makes for its cash check, so the
+        # persisted fee/tax always match what that check required.
         market = os.getenv("AIOS_MARKET", "idx").strip().lower() or "idx"
-        fee, tax = resolve_fee_tax(market, order.action, self._execution_policy, symbol=order.symbol)
+        fee, tax = resolve_fee_tax(
+            market, order.action, self._execution_policy, order.quantity * order.requested_price, symbol=order.symbol
+        )
 
         trade = self._trade_repository.create(
             order_id=order.order_id,

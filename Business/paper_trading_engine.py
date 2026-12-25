@@ -73,18 +73,19 @@ gate wins, checked in this exact sequence, mirroring
     10. duplicate request/idempotency -> ``idempotency_key`` not
         already recorded in ``order_idempotency_keys``
     11. risk limit                -> quantity * requested_price <=
-        ``max_order_value``
+        ``max_order_value`` (gates 11, 15 and 16 skip an order that only
+        closes or reduces a position)
     12. kill switch                -> ``kill_switch_engaged`` is False
     13. market kill switch (Activation 8.4) -> active market (``AIOS_MARKET``)
         not in ``halted_markets``
     14. symbol kill switch (Activation 8.4) -> ``symbol.upper()`` not in
         ``halted_symbols``
-    15. daily loss kill switch (Activation 8.4, BUY only) -> account's
+    15. daily loss kill switch (Activation 8.4) -> account's
         summed ``Position.realized_pnl`` is not a loss of magnitude
         >= ``max_daily_loss`` (skipped entirely when ``max_daily_loss``
         is ``None``; see gate 15's inline comment for why "daily" means
         "cumulative" in this codebase)
-    16. position kill switch (Activation 8.4, BUY only) -> resulting
+    16. position kill switch (Activation 8.4) -> resulting
         position value ((existing_quantity + quantity) *
         requested_price) <= ``max_position_value`` (skipped entirely
         when ``max_position_value`` is ``None``)
@@ -921,56 +922,36 @@ class PaperTradingEngine:
                 details={"order_id": order.order_id, "status": order.status},
             )
 
-        trade = self._execution_service.execute_order(order.order_id, executed_at)
+        # Fill, trade, cash, position, stop loss and idempotency key are one
+        # transaction: if any step fails none of them is kept, and the order
+        # stays behind as REJECTED.
+        try:
+            with self._order_idempotency_repository.transaction():
+                trade = self._execution_service.execute_order(order.order_id, executed_at)
 
-        self._account_balance_service.apply_trade(trade)
+                self._account_balance_service.apply_trade(trade)
 
-        position = self._position_manager.apply_trade(trade)
+                position = self._position_manager.apply_trade(trade)
 
-        # Activation 11.14: for a Forex account ONLY, the pre-trade
-        # gate above has already required and direction-validated
-        # ``stop_loss`` against ``requested_price`` -- this is the
-        # single place that actually PERSISTS it onto the ``Position``
-        # ``apply_trade()`` above just created/merged/reduced.
-        # ``PositionManager.apply_trade()`` itself never writes a
-        # caller-supplied ``stop_loss`` (see its own LOCKED docstring
-        # contract) -- ``set_stop_loss_take_profit()`` is the only
-        # method that ever does, and it re-validates against the
-        # ``Position``'s now-final ``average_price`` using the exact
-        # same ``is_stop_loss_side_valid()`` rule the pre-trade gate
-        # already checked against ``requested_price``, so this call is
-        # only ever a no-op re-confirmation for a fresh position
-        # (``average_price == requested_price`` there) or a
-        # same-price merge/reduce (this Activation's own test suite
-        # only exercises those two shapes) -- never expected to raise
-        # here. Not called at all for non-Forex accounts (``stop_loss
-        # is None`` in that case, and ``set_stop_loss_take_profit``'s
-        # own "leave unchanged only if the caller re-supplies the
-        # current value" contract does not apply -- calling it with
-        # ``None`` here would incorrectly CLEAR an existing SL/TP on
-        # every single order, which this Activation must not do), so
-        # this block is a strict no-op for every existing IDX/US/
-        # Crypto caller.
-        if stop_loss is not None:
-            self._position_manager.set_stop_loss_take_profit(
-                position.position_id,
-                stop_loss=stop_loss,
-                # Passed straight back through from the just-updated
-                # ``position`` (never a bare ``None``) so this call
-                # can only ever change ``stop_loss`` -- an existing
-                # ``take_profit`` (out of scope for this Activation,
-                # per the brief's "do not introduce a second large
-                # API change solely for take_profit") is left exactly
-                # as ``apply_trade()`` already carried it through.
-                take_profit=position.take_profit,
-            )
+                # ``None`` must not reach set_stop_loss_take_profit(): it would
+                # clear an existing stop loss. For every market but Forex this
+                # is the only place the stop loss is validated.
+                if stop_loss is not None:
+                    self._position_manager.set_stop_loss_take_profit(
+                        position.position_id,
+                        stop_loss=stop_loss,
+                        take_profit=position.take_profit,
+                    )
 
-        self._order_idempotency_repository.create(
-            idempotency_key=idempotency_key,
-            account_id=account_id,
-            order_id=trade.order_id,
-            trade_id=trade.trade_id,
-        )
+                self._order_idempotency_repository.create(
+                    idempotency_key=idempotency_key,
+                    account_id=account_id,
+                    order_id=trade.order_id,
+                    trade_id=trade.trade_id,
+                )
+        except Exception as exc:
+            self._order_lifecycle_service.transition_status(order.order_id, "REJECTED", str(exc))
+            raise
 
         # Activation 7 Blocker #4: the trading state is already fully
         # committed at this point (Order/Trade/Account/Position/
@@ -1462,39 +1443,9 @@ class PaperTradingEngine:
         # no cash impact ever applied.
         #
         # Fixed by using the same required_cash formula
-        # AccountBalanceService uses (via the shared
-        # ``compute_buy_required_cash()`` helper, so the sum itself is
-        # written in exactly one place) against the same fee/tax this
-        # BUY will actually carry. ``fee``/``tax`` here are resolved
-        # via ``Business.us_market_policy.resolve_fee_tax()``
-        # (Activation 9.3 STEP 1) -- the single shared selection
-        # function ``ExecutionService.execute_order()`` also calls, so
-        # both are guaranteed to agree: for ``market == "us"`` both
-        # read ``USFeePolicy`` instead of silently falling back to
-        # IDX's ``self._execution_policy`` (the exact leak the 9.3
-        # audit found -- Requirement 2); for every other market
-        # (``"idx"``, ``"crypto"``) both still read
-        # ``self._execution_policy`` exactly as before this STEP
-        # (Requirement 3, byte-for-byte unchanged). Because both
-        # PaperTradingEngine and ExecutionService call the same
-        # function with the same ``market``/``action`` inputs, the
-        # fee/tax used here is guaranteed identical to what
-        # ExecutionService will compute moments later for the same
-        # order (Requirement 4).
-        #
-        # Activation 10.4 (additive): for market == "crypto",
-        # resolve_fee_tax now also takes `symbol` and selects a fee
-        # from Business.crypto_fee_policy.CryptoFeePolicy instead of
-        # falling back to IDX's self._execution_policy (the leak
-        # Activation 10.4 Requirement 3 closes -- see that function's
-        # own docstring). `execution_liquidity` is left at its default
-        # (Business.crypto_fee_policy.TAKER) here, matching every
-        # current CLI market-style crypto order (see
-        # Business.crypto_fee_policy module docstring's "Maker/taker
-        # representation" section) -- this gate does not pass a
-        # different value, since this engine has no maker-capable
-        # order type to distinguish. market in ("idx", "us") are
-        # completely unaffected by this parameter.
+        # AccountBalanceService uses, with the fee/tax amounts from the
+        # same ``resolve_fee_tax()`` call ExecutionService makes, so both
+        # always agree on what this order costs.
         # Activation 11.15 (additive): ``not is_forex`` added to this
         # gate's condition. Forex accounts have their own, exposure-
         # aware affordability gate above (required margin for the
@@ -1510,7 +1461,9 @@ class PaperTradingEngine:
         # accounts (``is_forex`` always ``False``) are completely
         # unaffected -- this gate's condition and behavior for every
         # existing non-Forex caller/test are byte-for-byte unchanged.
-        buy_fee, buy_tax = resolve_fee_tax(market, action, self._execution_policy, symbol=symbol)
+        buy_fee, buy_tax = resolve_fee_tax(
+            market, action, self._execution_policy, order_value, symbol=symbol
+        )
         required_cash = compute_buy_required_cash(order_value, buy_fee, buy_tax)
         if action == _BUY and not is_forex and account.cash < required_cash:
             raise ValidationError(
@@ -1591,8 +1544,11 @@ class PaperTradingEngine:
                 },
             )
 
-        # 11. risk limit
-        if order_value > self._max_order_value:
+        # 11. risk limit. Limits what an order can add, so closing a large
+        # position is never blocked. Only a Forex SELL can add (a SHORT).
+        if not is_forex:
+            new_exposure_quantity = quantity if action == _BUY else 0.0
+        if new_exposure_quantity * requested_price > self._max_order_value:
             raise ValidationError(
                 f"Order value {order_value} exceeds risk limit {self._max_order_value}",
                 details={
@@ -1640,7 +1596,8 @@ class PaperTradingEngine:
         # Core.market_config.is_crypto_symbol's own
         # ``symbol.upper()`` comparison) but a caller's raw input is
         # not itself validated for case by gate 4 above.
-        symbol_upper = symbol.upper() if isinstance(symbol, str) else symbol
+        # "BBCA.JK" is the same stock as "BBCA".
+        symbol_upper = symbol.upper().removesuffix(".JK")
         if symbol_upper in self._halted_symbols:
             raise ValidationError(
                 f"Symbol kill switch is engaged for '{symbol_upper}': "
@@ -1651,16 +1608,12 @@ class PaperTradingEngine:
                 },
             )
 
-        # 15. daily loss kill switch (Activation 8.4, BUY only)
+        # 15. daily loss kill switch (Activation 8.4)
         #
-        # Rejects a BUY once the account's accumulated realized loss
-        # already meets or exceeds ``max_daily_loss``. SELL is never
-        # blocked by this gate: a losing account must still be able
-        # to close/reduce a position to stop further loss, mirroring
-        # why gate 8 ("available cash") is itself BUY-only -- blocking
-        # SELL here would trap an account in a losing position exactly
-        # when a risk limit fires, the opposite of what a loss limit
-        # is for.
+        # Rejects an order that adds exposure once the account's accumulated
+        # realized loss meets or exceeds ``max_daily_loss``. An order that
+        # closes or reduces a position always passes: a loss limit must not
+        # trap an account in a losing position.
         #
         # Known limitation: this
         # engine has no calendar/timezone/trading-day boundary of its
@@ -1679,7 +1632,7 @@ class PaperTradingEngine:
         # contract) once a per-period aggregation exists to replace
         # this, this gate reads that instead -- no other line in this
         # method changes.
-        if action == _BUY and self._max_daily_loss is not None:
+        if new_exposure_quantity > 0 and self._max_daily_loss is not None:
             positions = self._position_repository.list_by_account(account_id)
             realized_total = sum(position.realized_pnl for position in positions)
             if realized_total < 0 and abs(realized_total) >= self._max_daily_loss:
@@ -1695,21 +1648,11 @@ class PaperTradingEngine:
                     },
                 )
 
-        # 16. position kill switch (Activation 8.4, BUY only)
+        # 16. position kill switch (Activation 8.4)
         #
-        # Caps the resulting position's notional value
-        # (quantity * requested_price) after this BUY is applied.
-        # SELL is never blocked by this gate -- reducing a position
-        # can only bring its notional value down, never up, so there
-        # is nothing for a position-size ceiling to guard against on
-        # that side (mirrors gate 8's/gate 15's own BUY-only scoping
-        # for the identical reason: a size/loss ceiling exists to stop
-        # a position from growing, not to stop it from shrinking).
-        # ``existing_quantity`` reads the same open position gate 9
-        # already reads for SELL, via the same
-        # ``position_repository.get_open_position`` call -- 0.0 when
-        # no open position exists yet, never fabricated.
-        if action == _BUY and self._max_position_value is not None:
+        # Caps the value (quantity * requested_price) of the position after
+        # this order. Skipped for an order that closes or reduces it.
+        if new_exposure_quantity > 0 and self._max_position_value is not None:
             existing_position = self._position_repository.get_open_position(account_id, symbol)
             existing_quantity = existing_position.quantity if existing_position is not None else 0.0
             resulting_value = (existing_quantity + quantity) * requested_price

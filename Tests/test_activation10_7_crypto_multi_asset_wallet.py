@@ -134,14 +134,14 @@ ETH_BUY_QUANTITY = 2.0
 ETH_BUY_PRICE = 50.0
 
 # Crypto fee policy default (Business.crypto_fee_policy): taker_fee_rate
-# is a flat placeholder amount (not a percentage), identical for BTC-USD
-# and ETH-USD, and tax is always 0.0 for crypto (Business.us_market_
+# is 0.2% of the order value, identical for BTC-USD and ETH-USD; both
+# orders here are worth 100. Tax is always 0.0 for crypto (Business.us_market_
 # policy.resolve_fee_tax, market == "crypto" branch). Both
 # PaperTradingEngine gate 8 and ExecutionService resolve this from the
 # same shared function, so it is never reimplemented here as a literal
 # guess -- it is the documented default every other Activation 10 test
 # already relies on.
-CRYPTO_TAKER_FEE = 0.20
+CRYPTO_TAKER_FEE = 0.002 * 100.0
 CRYPTO_TAX = 0.0
 
 BTC_SELL_PRICE = 110.0  # on-tick (0.01), any positive price is valid

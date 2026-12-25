@@ -64,33 +64,8 @@ Requirement 2 / Test Case E of the Activation 10.4 brief) without
 requiring a limit-order matching engine, which is explicitly out of
 scope for this Activation.
 
-IMPORTANT -- "rate" naming, no ``amount * rate`` formula (LOCKED,
-matches existing codebase convention): mirrors ``Business.
-execution_policy_config.ExecutionPolicy.buy_fee_rate``/
-``sell_fee_rate``/``sell_tax_rate`` and ``Business.us_market_policy.
-USFeePolicy.commission_rate``/``regulatory_fee_rate`` exactly --
-despite the ``_rate`` naming (kept only for naming-convention
-consistency with those two sibling policies and the roadmap's own
-``CRYPTO_<SYMBOL>_MAKER_FEE_RATE``/``TAKER_FEE_RATE`` env var names),
-none of this codebase's fee/tax policies compute ``notional * rate``
-anywhere. ``Business.execution_policy_config`` module docstring is
-explicit that this is LOCKED ("implementasi atomik, not a fee/tax/
-slippage engine" -- "this module does not compute anything -- no
-``amount * rate``"), and ``Business.execution_service.
-ExecutionService.execute_order()`` still passes whatever
-``resolve_fee_tax()`` returns straight through to
-``TradeRepository.create(fee=..., tax=...)`` unchanged -- exactly the
-same "placeholder value, no formula yet" contract every other market's
-fee resolution already has. This module's ``maker_fee_rate``/
-``taker_fee_rate`` are therefore the *effective per-trade fee/tax
-placeholder amount* for that liquidity side (in account-currency
-units, i.e. USD for both current crypto symbols), not a percentage
-multiplied against ``quantity * requested_price`` -- consistent with
-every other market this codebase already prices this way. A future
-Activation that implements a real ``notional * rate`` fee/tax formula
-(for any market, not just crypto) is the place that formula belongs;
-this Activation's brief explicitly reserves that ("Do NOT perform a
-global financial-number migration").
+Rates are fractions of the order value (0.001 = 0.1%);
+``Business.us_market_policy.resolve_fee_tax`` multiplies them.
 
 Precision (float, not Decimal): unlike ``CryptoQuantityPolicy``/
 ``CryptoPricePolicy``, this module performs no modulus/step-alignment
@@ -134,31 +109,17 @@ class CryptoFeePolicy:
     object.
 
     Attributes:
-        maker_fee_rate: Placeholder per-trade fee *amount* (account-
-            currency units, e.g. USD -- see module docstring's "rate
-            naming" note; not multiplied against notional anywhere)
-            applied when an order provides liquidity (a resting order
-            that is later matched against). No current paper order
-            type reaches this value in production -- see module
-            docstring's "Maker/taker representation" section -- but it
-            is fully configurable and testable independently of that
-            fact.
-        taker_fee_rate: Placeholder per-trade fee *amount* (same units
-            and caveat as ``maker_fee_rate``) applied when an order
-            removes liquidity (an immediate/market-style fill). Every
-            current CLI ``paper buy``/``paper sell`` crypto order uses
-            this value (see module docstring).
+        maker_fee_rate: Fraction of the order value charged when an order
+            provides liquidity. No current paper order type reaches it.
+        taker_fee_rate: Fraction of the order value charged when an order
+            removes liquidity. Every current CLI crypto order uses it.
     """
 
     maker_fee_rate: float
     taker_fee_rate: float
 
     def fee_rate_for(self, execution_liquidity: str) -> float:
-        """Return the configured fee amount for one liquidity side.
-
-        Pure lookup only -- does not touch any account, order, or
-        trade, and (per module docstring's "rate naming" note) is not
-        multiplied by a notional value anywhere in this codebase.
+        """Return the configured fee rate for one liquidity side.
 
         Args:
             execution_liquidity: ``"maker"`` selects
@@ -167,7 +128,7 @@ class CryptoFeePolicy:
                 currently produces) selects ``taker_fee_rate``.
 
         Returns:
-            The selected fee amount, as a plain ``float``.
+            The selected fee rate, as a plain ``float``.
         """
         return self.maker_fee_rate if execution_liquidity == MAKER else self.taker_fee_rate
 
@@ -180,17 +141,14 @@ class CryptoFeePolicy:
 #: supported crypto symbols (``Core.market_config.CRYPTO_SYMBOLS``).
 #: These are AIOS paper-market constraints only -- NOT a claim about
 #: any real exchange's current maker/taker fee schedule (see module
-#: docstring). Values are flat per-trade placeholder amounts in
-#: account-currency units (USD for both symbols below), per the
-#: module docstring's "rate naming, no amount * rate formula" note --
-#: NOT a percentage multiplied against order notional. Chosen to be
+#: docstring): 0.1% maker, 0.2% taker. Chosen to be
 #: deterministic and internally consistent (taker >= maker, mirroring
 #: the well-known industry convention that removing liquidity costs at
 #: least as much as providing it, without asserting any specific
 #: exchange's actual numbers or formula).
 _DEFAULT_CRYPTO_FEE_POLICIES: dict[str, CryptoFeePolicy] = {
-    "BTC-USD": CryptoFeePolicy(maker_fee_rate=0.10, taker_fee_rate=0.20),
-    "ETH-USD": CryptoFeePolicy(maker_fee_rate=0.10, taker_fee_rate=0.20),
+    "BTC-USD": CryptoFeePolicy(maker_fee_rate=0.001, taker_fee_rate=0.002),
+    "ETH-USD": CryptoFeePolicy(maker_fee_rate=0.001, taker_fee_rate=0.002),
 }
 
 #: Fallback policy for any symbol ``Core.market_config.is_crypto_symbol``
@@ -199,12 +157,8 @@ _DEFAULT_CRYPTO_FEE_POLICIES: dict[str, CryptoFeePolicy] = {
 #: production caller, ``main.py``, already restricts crypto orders to
 #: ``CRYPTO_SYMBOLS`` before an order ever reaches
 #: ``PaperTradingEngine``; see that module's ``is_crypto_symbol``
-#: gate). Same amounts as the two named symbols above -- there is no
-#: "conservative" direction for a flat fee amount the way there is for
-#: quantity precision/price tick (a higher fee is not obviously safer
-#: for either side of a trade), so this fallback simply reuses the
-#: named-symbol default rather than inventing a different number.
-_FALLBACK_CRYPTO_FEE_POLICY = CryptoFeePolicy(maker_fee_rate=0.10, taker_fee_rate=0.20)
+#: gate). Same rates as the two named symbols above.
+_FALLBACK_CRYPTO_FEE_POLICY = CryptoFeePolicy(maker_fee_rate=0.001, taker_fee_rate=0.002)
 
 
 def load_crypto_fee_policy(symbol: str) -> CryptoFeePolicy:

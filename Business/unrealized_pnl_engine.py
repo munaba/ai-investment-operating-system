@@ -29,7 +29,7 @@ output through unchanged, never recompute it.
 
 Formula (LOCKED, matches the roadmap exactly):
 
-    unrealized_pnl = (market_price - position.average_price) * position.quantity
+    unrealized_pnl = (market_price - position.average_price) * signed_quantity(position)
 
 ``average_price`` and ``quantity`` come from the ``Position`` object
 the caller supplies -- this engine never fetches a ``Position``
@@ -205,6 +205,12 @@ class UnrealizedPnLResult:
     source: Optional[str] = None
 
 
+def signed_quantity(position: Position) -> float:
+    """Negative for a SHORT: it gains when the price falls, and its market value
+    is what it costs to buy it back."""
+    return -position.quantity if position.direction == "SHORT" else position.quantity
+
+
 class UnrealizedPnLEngine:
     """Computes :class:`UnrealizedPnLResult` for a single ``Position``,
     on demand, using the current market price.
@@ -319,7 +325,7 @@ class UnrealizedPnLEngine:
                         "position_id": position.position_id,
                     },
                 )
-            unrealized_pnl = (raw_price - position.average_price) * position.quantity
+            unrealized_pnl = (raw_price - position.average_price) * signed_quantity(position)
             return UnrealizedPnLResult(
                 position_id=position.position_id,
                 account_id=position.account_id,
@@ -378,7 +384,7 @@ class UnrealizedPnLEngine:
         else:
             valuation_status = VALUATION_STALE
 
-        unrealized_pnl = (market_price - position.average_price) * position.quantity
+        unrealized_pnl = (market_price - position.average_price) * signed_quantity(position)
 
         return UnrealizedPnLResult(
             position_id=position.position_id,
