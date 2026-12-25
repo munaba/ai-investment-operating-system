@@ -12,7 +12,7 @@ Every scenario drives:
       correctly, and prints the real result) --
 
 against one real, on-disk SQLite database, using the REAL, unmodified
-``JournalService``, ``BriefApprovalService``, ``PaperTradingEngine``,
+``JournalService``, ``BriefOrders``, ``PaperTradingEngine``,
 ``StrategyPerformanceService``, and ``MarketRegimeAttributionService``.
 No mocked business logic anywhere in this file.
 
@@ -47,7 +47,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -55,8 +54,6 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from Business.execution_service import ExecutionService  # noqa: E402
-from Business.order_lifecycle_service import OrderLifecycleService  # noqa: E402
 from Business.position_episode_replay_engine import PositionEpisodeReplayEngine  # noqa: E402
 from Business.risk_ledger_policy import RiskLedgerPolicy  # noqa: E402
 from Business.strategy_performance_engine import StrategyPerformanceEngine  # noqa: E402
@@ -75,7 +72,6 @@ from Repository.persistence.brief_approval_repository import BriefApprovalReposi
 from Repository.persistence.decision_brief_repository import DecisionBriefRepository  # noqa: E402
 from Repository.persistence.journal_repository import JournalRepository  # noqa: E402
 from Repository.persistence.risk_limits_repository import RiskLimitsRepository  # noqa: E402
-from Services.brief_approval_service import BriefApprovalService  # noqa: E402
 from Services.decision_brief_service import STATUS_SUCCESS  # noqa: E402
 from Services.journal_service import (  # noqa: E402
     DECISION_SKIP,
@@ -83,7 +79,10 @@ from Services.journal_service import (  # noqa: E402
     DECISION_WAIT,
     JournalService,
 )
-from Services.paper_review_service import PaperReviewService  # noqa: E402
+try:
+    from _brief_orders import BriefOrders  # run as a script from Tests/
+except ImportError:  # pragma: no cover -- imported as Tests.<module>
+    from Tests._brief_orders import BriefOrders
 try:
     from _script_db import scenario_tempdir  # run as a script from Tests/
 except ImportError:  # pragma: no cover -- imported as Tests.<module>
@@ -195,7 +194,7 @@ def _build(tmp_dir: str, db_name: str):
         journal_repository=journal_repo,
         risk_ledger_policy=RiskLedgerPolicy(),
     )
-    brief_approval_service = BriefApprovalService(
+    brief_approval_service = BriefOrders(
         decision_brief_repository=brief_repo,
         brief_approval_repository=brief_approval_repo,
         paper_trading_engine=app.paper_trading_engine,
