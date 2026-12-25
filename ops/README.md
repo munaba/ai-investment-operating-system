@@ -22,8 +22,6 @@ Three Windows Task Scheduler tasks in the folder `\AIOS\`:
 - `hermes/*.py` are those wrapper scripts. They are live; only the folder
   name is left over from Hermes, the earlier scheduler, which AIOS no longer
   uses. `hermes/daily_audit_prompt.txt` is a leftover too.
-- `9router/` starts the optional local model gateway at logon. Only needed
-  with `ACTIVE_PROVIDER=nine_router` in `.env`; the setup does not install it.
 
 `run_job.py`, `notify.py` and `register_tasks.ps1` expect the checkout at
 `C:\AIOS`.

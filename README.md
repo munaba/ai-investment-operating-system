@@ -13,8 +13,8 @@ AIOS is a personal research and learning project. It is not a broker, not an aut
 - **Evidence first** — every brief carries sources and timestamps; missing or stale inputs yield `NO_TRADE`, `DATA_STALE`, or `INSUFFICIENT_DATA`
 - **Risk gates** — position, loss, and window checks before any plan forms
 - **Paper trading** — explicit journal entries only; no auto-execution
-- **Multi-provider LLM** — Gemini / Ollama selector (no vendor lock-in)
-- **Fail-closed** — provider, scheduler, and DB failures surface in the audit trail, never as a trade
+- **Trend ranking** — a pre-registered rule (v2/v3) ranks IDX and US stocks every trading day and is judged on live outcomes
+- **Fail-closed** — scheduler, market-data and DB failures surface in the audit trail, never as a trade
 
 ## Quick Start
 
@@ -34,7 +34,7 @@ python -m venv .venv
 pip install -r requirements.txt
 
 cp .env.example .env          # Windows cmd: copy .env.example .env
-# edit .env: ACTIVE_PROVIDER, GEMINI_API_KEY or OLLAMA_HOST (all settings: Docs/CONFIGURATION.md)
+# optional: Telegram keys and paper trading costs (all settings: Docs/CONFIGURATION.md)
 ```
 
 ### Database
@@ -58,11 +58,15 @@ migration entry point.
 
 ### Run
 
-Python copilot (interactive REPL):
-
 ```bash
-python main.py
+python main.py                                    # lists every command
+python main.py v2 rank --market idx               # the live ranking (also: --market us)
+python main.py scan                               # rank the watchlist with the retired v1 rules
+python main.py paper buy BBCA --allocation 0.05   # simulated IDX order, needs a scan first
 ```
+
+AIOS no longer contains an AI chat, chart reading or paper trading for US stocks,
+forex and crypto. They were removed in December 2026 because nothing used them.
 
 ### Dashboard (Streamlit, read-only)
 
@@ -87,14 +91,14 @@ Telegram state, raw audit payloads, free-text operator feedback and the operator
 
 ```bash
 pip install -r requirements-dev.txt
-PYTHONPATH=. python -m pytest -q          # 300+ passed with a local data/ database
+PYTHONPATH=. python -m pytest -q          # unit tests and scenario scripts
 ```
 
 `hypothesis` is also required by `Evaluation/run_eval.py` (property-based L2 checks). PowerShell: `$env:PYTHONPATH="."; python -m pytest -q`.
 
 Tests never write to the live database: `Tests/conftest.py` points `DB_PATH` at a temporary file, and the few tests that read `data/investment_platform.db` open it read-only (and are skipped when it is absent).
 
-`Tests/` also holds about 280 standalone scenario scripts (no `def test_`); `Tests/conftest.py` runs them as pytest items with `-m script` (each gets a private migrated DB, ~4.5 min; `-m "not script"` for quick runs). To run one by hand from the repo root with `PYTHONPATH=.` and `DB_PATH` pointing at a scratch database.
+`Tests/` also holds about 110 standalone scenario scripts (no `def test_`); `Tests/conftest.py` runs them as pytest items with `-m script` (each gets a private migrated DB, about a minute; `-m "not script"` for quick runs). To run one by hand from the repo root with `PYTHONPATH=.` and `DB_PATH` pointing at a scratch database.
 
 Dashboard smoke test (dashboard venv): `python -m pytest Dashboard/test_dashboard.py -q`.
 
@@ -108,29 +112,27 @@ The scheduler is **fail-closed** for uncovered years: `is_trading_day()` returns
 
 Signal quality is judged by a pre-registered test ([Docs/SIGNAL_EVALUATION.md](Docs/SIGNAL_EVALUATION.md)): do BUY signals beat the equal-weight watchlist over the next five trading days? Rules were fixed on 2026-11-24, before the automated scans produced any outcome. **The v1 scanner failed this test** (snapshot of 2026-12-23: 71 completed BUY signals, 47.9% beat the watchlist, mean excess +0.14%), so its scheduled scans were retired in December 2026. The v2/v3 verdicts are still open. Run `python Evaluation/signal_evaluation.py`; results also appear on the dashboard's *Signal track record* page.
 
-The evaluation harness covers layers L1–L5; see `Evaluation/README.md`. Latest committed baseline (2026-10-31, `Evaluation/baseline.json`): L2 engine 4032/4032 passed (32 golden cases + 4000 property-based).
+The evaluation harness checks the data, the paper trading engines and the scheduler; see `Evaluation/README.md`.
 
 ## Architecture
 
 | Folder | Role |
 |--------|------|
-| `Core/` | Composition root, bootstrap, config |
-| `Business/` | Risk ledger, engines, policies, calendars |
-| `Orchestration/` | Skills, tools, scheduler, permissions |
+| `Core/` | Wiring, bootstrap, config, doctor |
+| `Business/` | v2 model, paper trading, risk rules, calendars |
+| `Orchestration/` | v1 scan, market data tools, scheduler, Telegram commands |
 | `Services/` | Decision brief, journal, notifications |
 | `Repository/` | Persistence layer |
-| `Providers/` | LLM abstraction (Gemini, Ollama) |
-| `Agents/` | Agent registry, planner, executor |
 | `Database/` | DB manager |
 | `Tests/` | pytest suite and standalone gate scripts |
-| `Evaluation/` | Evaluation harness, golden cases |
+| `Evaluation/` | Signal tests, research, engine checks |
 | `Dashboard/` | Read-only Streamlit dashboard and snapshot exporter |
 
 Scheduler details: [Docs/SCHEDULER.md](Docs/SCHEDULER.md).
 
 ## Engineering notes
 
-- 400+ pytest tests plus about 280 scenario scripts run as pytest items (`-m script`; CI runs them in parallel on Windows)
+- 340+ pytest tests plus about 110 scenario scripts run as pytest items (`-m script`; CI runs them in parallel on Windows)
 - Credentials are redacted from stored error text (`Core/redaction.py`); the public dashboard export uses a column allowlist
 - Global test for migration-version uniqueness (caught a version collision)
 - Migration registry completeness test (caught `init` skipping 10 of 20 domains)
@@ -145,11 +147,10 @@ AIOS was architected and directed by Nabil, with implementation carried out thro
 
 This is an AI-directed development workflow, not a claim that every line was written by hand without assistance.
 
-- **Phases A–G**: complete (scanner, analysis, copilot, paper trading, notifications)
+- **Phases A–G**: complete (scanner, analysis, paper trading, notifications)
 - **Phase H**: sustained-use review (observation windows, evidence assembly)
-- **Phase I**: decision copilot (read-only evidence and pattern reports)
 - **Signals**: v2 (rank by close / SMA200 - 1, top 5, 20-day hold) and v3 (top 10 of the same ranking) are live for IDX and US, pre-registered in `Docs/SIGNAL_EVALUATION.md`; v1 failed its test and is retired. First v2/v3 outcomes ~late Dec 2026; no edge is claimed until the pre-registered verdicts exist.
-- **Parked**: crypto, forex
+- **Removed** (December 2026, unused): AI chat and agents, chart reading, decision copilot, paper trading for US stocks, forex and crypto
 
 ## Author
 
