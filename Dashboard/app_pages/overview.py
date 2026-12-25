@@ -1,41 +1,33 @@
 import numpy as np
 import pandas as pd
 import streamlit as st
-from aios_data import WIB, format_time, latest_scan, require_snapshot
-from ui import (
-    REPO_URL,
-    page_footer,
-    recommendations_per_scan_chart,
-    with_rec,
-)
+from aios_data import WIB, format_time, require_snapshot
+from ui import REPO_URL, page_footer
 from v2_data import V2_HOLD_SESSIONS, v2_markets
 
 METHOD_URL = f"{REPO_URL}/blob/master/Docs/SIGNAL_EVALUATION.md"
 MARKET_NAMES = {"idx": "Indonesia (IDX)", "us": "United States"}
 
 snapshot = require_snapshot()
-scans = snapshot.table("ranking_snapshots")
 markets = v2_markets(snapshot)
 # getattr: a hot-reloaded page can briefly run against the previous aios_data
 # module (Streamlit Cloud redeploy) that lacks this field.
 v2_eval = getattr(snapshot, "v2_evaluation", None) or {}
 
 # --- Key numbers ------------------------------------------------------------
-current_v1 = latest_scan(snapshot)
-last_scan_time = current_v1["scan_time"].iloc[0] if not current_v1.empty else None
-# Measured against *now*: if publishing stops, the page must show the data ageing.
-age_days = (
-    None
-    if last_scan_time is None
-    else int(np.busday_count(last_scan_time.date(), pd.Timestamp.now(tz=WIB).date(),
-                             holidays=getattr(snapshot, "market_holidays", [])))
-)
-
 active = [m for m in markets if m.rebalance_date]
 completed = sum(v2_eval.get("markets", {}).get(m.market, {}).get("v2", {}).get("completed", 0) for m in markets)
 need = v2_eval.get("rules", {}).get("min_completed", 30)
 next_due = [max(V2_HOLD_SESSIONS - (m.sessions_since_rebalance or 0), 0) for m in active]
 newest = max((m.latest_date for m in markets if m.latest_date), default=None)
+
+# IDX closes since the newest ranking, measured against *now*: if publishing
+# stops, the page must show the data ageing. A page published after Monday's
+# close holds Friday's ranking until Tuesday's close, so 2 is normal.
+idx_date = next((m.latest_date for m in markets if m.market == "idx"), None)
+age_days = 0 if idx_date is None else int(
+    np.busday_count(idx_date, pd.Timestamp.now(tz=WIB).date(), holidays=getattr(snapshot, "market_holidays", []))
+)
 
 # Short labels and values so tiles can share a row on narrow screens.
 with st.container(horizontal=True):
@@ -49,9 +41,9 @@ with st.container(horizontal=True):
               width="stretch",
               help="Closing date the latest v2 ranking is based on.")
 
-if age_days is not None and age_days > 1:
+if age_days > 2:
     st.warning(
-        f"The newest IDX scan is {age_days} trading days old (exported {format_time(snapshot.exported_at)}). "
+        f"The newest IDX ranking is {age_days} trading days old (exported {format_time(snapshot.exported_at)}). "
         "The scheduler may have stopped.",
         title="Data is getting old",
     )
@@ -87,34 +79,6 @@ for column, name in zip(st.columns(len(MARKET_NAMES), gap="medium"), MARKET_NAME
         if extra:
             st.markdown(":gray[v3 +] " + " ".join(f":gray-badge[{s}]" for s in extra))
 st.page_link("app_pages/v2.py", label="Rankings and track record", icon=":material/arrow_forward:")
-
-# --- v1, kept as the comparison ---------------------------------------------
-v1_verdict = snapshot.signal_evaluation.get("official", {}).get("verdict")
-v1_note = "comparison only" + (f", test {v1_verdict}" if v1_verdict in ("PASS", "FAIL") else "")
-with st.container(border=True):
-    if current_v1.empty:
-        st.markdown(f"**v1 scanner** :gray[{v1_note}]")
-        st.caption("No scans yet")
-    else:
-        counts = with_rec(current_v1)["recommendation"].value_counts()
-        buy, wait, sell = (int(counts.get(r, 0)) for r in ("BUY", "WAIT", "SELL"))
-        st.markdown(
-            f"**v1 scanner** :gray[{v1_note} · {format_time(last_scan_time)}]  \n"
-            f":blue-badge[{buy} BUY] :orange-badge[{wait} WAIT] :violet-badge[{sell} SELL]"
-        )
-        day = scans["scan_time"].dt.date
-        last_of_day = scans[scans["scan_time"] == scans.groupby(day)["scan_time"].transform("max")]
-        order = [d.strftime("%d %b") for d in sorted(day.unique())]
-        per_day = (
-            with_rec(last_of_day)
-            .assign(scan=last_of_day["scan_time"].dt.strftime("%d %b"))
-            .value_counts(["scan", "recommendation"], sort=False)
-            .reset_index(name="count")
-        )
-        st.altair_chart(
-            recommendations_per_scan_chart(per_day, order),
-            alt="Count of BUY, WAIT, SELL and no-signal stocks in the last v1 scan of each trading day",
-        )
 
 with st.expander("How AIOS works", icon=":material/info:"):
     st.markdown(

@@ -44,23 +44,6 @@ def rec_legend_color(field: str = "recommendation") -> alt.Color:
     )
 
 
-def recommendations_per_scan_chart(per_scan: pd.DataFrame, order: list[str]) -> alt.Chart:
-    """Stacked bars: one bar per scan (in time order), one segment per recommendation."""
-    return (
-        alt.Chart(per_scan)
-        .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
-        .encode(  # ty: ignore[missing-attribute] -- Altair's decorated mark_* methods
-            x=alt.X("scan:N", sort=order, title=None, axis=alt.Axis(labelAngle=-45)),
-            y=alt.Y("count:Q", title="Symbols"),
-            color=rec_legend_color(),
-            order=alt.Order("rec_rank:Q"),
-            tooltip=[alt.Tooltip("scan:N", title="Scan"), "recommendation:N", alt.Tooltip("count:Q", title="Symbols")],
-        )
-        .transform_calculate(rec_rank=f"indexof({RECOMMENDATIONS!r}, datum.recommendation)")
-        .properties(height=280)
-    )
-
-
 def signal_history_chart(history: pd.DataFrame) -> alt.LayerChart:
     """Score per scan for one stock: a neutral line for the trend, with each
     scan's point coloured by the recommendation it produced."""
