@@ -45,13 +45,6 @@ class BriefApprovalRepository(BasePersistenceRepository):
         )
         return self._row_to_approval(result.rows[0]) if result.rows else None
 
-    def get_by_order_id(self, order_id: int) -> Optional[BriefApproval]:
-        result = self._execute(
-            "SELECT * FROM brief_approvals WHERE order_id = ?",
-            (order_id,),
-        )
-        return self._row_to_approval(result.rows[0]) if result.rows else None
-
     def list_all(self) -> List[BriefApproval]:
         result = self._execute("SELECT * FROM brief_approvals ORDER BY brief_id ASC")
         return [self._row_to_approval(row) for row in result.rows]

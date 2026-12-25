@@ -37,17 +37,6 @@ def eval_l2_expectancy_golden() -> Tuple[int, int]:
     from Business.expectancy_engine import ExpectancyEngine
     from Business.position_performance_engine import PositionPerformanceStatistics
 
-    @dataclass
-    class Stats:
-        winning_positions: int
-        losing_positions: int
-        breakeven_positions: int
-        gross_profit: float
-        gross_loss: float
-        net_profit: float
-        average_win: float
-        average_loss: float
-
     cases = json.loads((_PROJ / "Evaluation/golden_cases/l2_expectancy_golden.json").read_text())
     passed = 0
     failed = 0

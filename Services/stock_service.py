@@ -55,13 +55,6 @@ class StockService(BaseService):
     def category(self) -> str:
         return "market_data"
 
-    def _resolve_yfinance(self) -> Any:
-        if self._yfinance_module is not None:
-            return self._yfinance_module
-        import yfinance as yf  # noqa: PLC0415 - intentionally lazy, see module docstring
-
-        return yf
-
     @staticmethod
     def _elapsed_ms(started_at: float) -> float:
         """Milliseconds since ``started_at``, a ``time.monotonic()`` reading."""

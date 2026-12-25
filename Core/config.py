@@ -104,8 +104,5 @@ class Config:
                 f"Environment variable '{key}' is not a valid float: {value!r}"
             ) from exc
 
-    def as_dict(self, keys: List[str]) -> Dict[str, Optional[str]]:
-        """The raw values, ``None`` when unset. Do not use it to log secrets."""
-        return {key: os.getenv(key) for key in keys}
- 
+
 config: Config = Config()

@@ -197,14 +197,6 @@ class Ranking:
         return list(self.scores.head(top_k).index)
 
 
-def sample_dates_ending_at(index: pd.DatetimeIndex, hold: int = HOLD) -> list[pd.Timestamp]:
-    """Every ``hold``-th trading date counted back from the last one."""
-    usable = len(index) - MIN_HISTORY
-    if usable < 0:
-        return []
-    return sorted(index[::-hold][: usable // hold + 1])
-
-
 def rank_universe(market: Market, close: pd.DataFrame, volume: pd.DataFrame, hold: int = HOLD) -> Ranking:
     """Apply the v2 rule on the last row of ``close``.
 

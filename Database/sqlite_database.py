@@ -82,11 +82,6 @@ class SQLiteDatabase(BaseDatabase):
         return getattr(self._local, "connection", None) is not None
 
     @property
-    def in_transaction(self) -> bool:
-        """Whether the calling thread has an open transaction or savepoint."""
-        return bool(getattr(self._local, "savepoint_stack", None))
-
-    @property
     def active_connection_count(self) -> int:
         """Number of open connections over all threads."""
         with self._registry_lock:

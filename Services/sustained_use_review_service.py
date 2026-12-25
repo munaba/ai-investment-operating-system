@@ -637,9 +637,8 @@ class SustainedUseReviewService:
                 dimension="broker_live_market_investigation",
                 status=STATUS_EXTERNAL_BLOCKED,
                 detail=(
-                    "A real market/broker investigation is explicitly out of scope "
-                    "for Phase H Task 2 by design -- it is a separate, future, "
-                    "human-authorized decision, never attempted by this service."
+                    "A real market/broker investigation is not part of this review. "
+                    "It needs a separate decision by a person."
                 ),
             )
         )
