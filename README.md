@@ -34,7 +34,7 @@ python -m venv .venv
 pip install -r requirements.txt
 
 cp .env.example .env          # Windows cmd: copy .env.example .env
-# edit .env: ACTIVE_PROVIDER, GEMINI_API_KEY or OLLAMA_HOST
+# edit .env: ACTIVE_PROVIDER, GEMINI_API_KEY or OLLAMA_HOST (all settings: Docs/CONFIGURATION.md)
 ```
 
 ### Database
@@ -102,7 +102,7 @@ Dashboard smoke test (dashboard venv): `python -m pytest Dashboard/test_dashboar
 
 The IDX calendar covers **2026 and 2027** (`Business/idx_market_calendar.py`, from the SKB 3 Menteri and BEI circular; 241 trading days in 2027). Before 2028-01-01, add `IDX_NATIONAL_HOLIDAYS_2028` from official sources only (BEI, SKB 3 Menteri). Do not fabricate holiday dates.
 
-The scheduler is **fail-closed** for uncovered years: `is_trading_day()` returns `False` unless overridden via constructor or `TRADING_CALENDAR_OVERRIDE_ALLOW_UNKNOWN_YEARS=1`. An alert fires once per uncovered year.
+The scheduler is **fail-closed** for uncovered years: `is_trading_day()` returns `False` for a year without any holiday date. `IDX_MARKET_HOLIDAYS` (comma-separated `YYYY-MM-DD`) adds dates, and one date is enough to open that whole year, so only use it with the full official list. An alert fires once per uncovered year.
 
 ## Evaluation
 
