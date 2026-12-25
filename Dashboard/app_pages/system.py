@@ -34,7 +34,7 @@ if pending:
 
 with st.container(border=True):
     st.subheader("Scheduler job runs", anchor=False)
-    st.caption("Jobs of the v1 scanner, retired in December 2026 · rankings and backups are not listed here")
+    st.caption("Daily v2 rankings; before 28 December 2026 the jobs of the retired v1 scanner · backups are not listed here")
     if jobs.empty:
         st.info("The scheduler has not run yet.")
     else:

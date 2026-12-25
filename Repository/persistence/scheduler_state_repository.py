@@ -1,5 +1,5 @@
-"""Scheduler job runs, one row per job and trading date. The health audit, the sustained-use review
-and the dashboard read them. Nothing in the program writes new rows at the moment."""
+"""Scheduler job runs, one row per job and trading date. ``main.py v2 rank`` writes them; the health
+audit, the sustained-use review and the dashboard read them."""
 
 from __future__ import annotations
 
