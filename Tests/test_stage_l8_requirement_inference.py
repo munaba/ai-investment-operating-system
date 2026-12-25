@@ -25,7 +25,6 @@ Providers/provider_selector.py, Providers/provider_manager.py,
 Providers/requirement.py, Providers/capabilities.py,
 Core/composition_root.py, Core/runtime.py, Core/approval.py,
 Core/startup_validation.py, Agents/market_analysis_agent.py,
-Agents/idx_stock_agent.py, Agents/agent_tool_adapter.py,
 Providers/gemini.py, Providers/ollama.py, Agents/executor.py.
 
 Cakupan skenario (1-10, disepakati dengan user sebelum coding):
@@ -479,8 +478,6 @@ def scenario_locked_files_unchanged() -> None:
         ROOT / "Core" / "runtime.py",
         ROOT / "Core" / "approval.py",
         ROOT / "Agents" / "market_analysis_agent.py",
-        ROOT / "Agents" / "idx_stock_agent.py",
-        ROOT / "Agents" / "agent_tool_adapter.py",
         ROOT / "Providers" / "gemini.py",
         ROOT / "Providers" / "ollama.py",
         ROOT / "Agents" / "executor.py",

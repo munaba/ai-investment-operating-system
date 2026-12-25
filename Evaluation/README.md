@@ -18,7 +18,7 @@ Mengukur dan meningkatkan akurasi AIOS per lapisan dengan metrik terukur.
 ### Test Suite (pytest)
 ```
 Tests/ : 391 files, 99 test functions (14 pytest-style + 4684 scenario funcs in 340 files)
-pytest -q --ignore=Tests/test_phase_i_gate3.1_datetime.py:
+pytest -q:
   98 passed, 1 failed (test_market_analysis_foundation.py::TestIDXTickerExtractorPlaceholder::test_extract_raises_not_implemented_error)
   2 warnings (PytestReturnNotNoneWarning in E2e_test.py, integration_test.py)
 ```

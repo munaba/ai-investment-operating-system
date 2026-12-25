@@ -245,9 +245,7 @@ class PortfolioSnapshotRepository(BasePersistenceRepository):
             start_timestamp: Optional ISO-8601 inclusive lower bound,
                 compared lexicographically against ``timestamp`` --
                 the same ``[start_timestamp, end_timestamp]``
-                inclusive-boundary, string-comparison contract already
-                used by
-                ``Business.daily_performance_service.DailyPerformanceService``.
+                inclusive-boundary, string-comparison contract.
                 ``None`` (default) applies no lower bound.
             end_timestamp: Optional ISO-8601 inclusive upper bound,
                 same contract as ``start_timestamp``. ``None``

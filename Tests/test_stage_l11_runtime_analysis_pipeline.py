@@ -3,8 +3,7 @@ Stage L11 proof suite -- Runtime as Execution Kernel (Phase 1).
 
 Scope (per the LOCKED Stage L11 baseline, approved before coding):
   - Orchestration/runtime_analysis_pipeline.py (NEW):
-      * RuntimeAnalysisPipeline -- a new facade class (not an evolution of
-        AnalysisPipelineAdapter) that runs the existing 11-step
+      * RuntimeAnalysisPipeline -- a new facade class that runs the existing 11-step
         AnalysisPipeline through the Runtime execution kernel (via
         Executor) as a single Tool call per RuntimeAnalysisPipeline.run()
         invocation.
@@ -49,9 +48,6 @@ Cakupan skenario:
      of the graph uses -- and graph.agent.analysis_pipeline is still the
      bare AnalysisPipeline instance (not wrapped), proving the existing
      StockAgent call path is untouched.
-  7. AnalysisPipelineAdapter (locked, out of scope) still behaves as pure
-     delegation -- re-proven functionally, not just left alone by
-     inspection.
 """
 
 from __future__ import annotations
@@ -69,7 +65,6 @@ from Agents.tool_registry import ToolRegistry
 from Core.analysis_pipeline import AnalysisPipeline
 from Core.composition_root import ApplicationGraph, build_application
 from Core.tool_context_builder import ToolContextBuilder
-from Orchestration.analysis_pipeline_adapter import AnalysisPipelineAdapter
 from Orchestration.runtime_analysis_pipeline import RuntimeAnalysisPipeline
 from Services.base_service import BaseService
 from Services.service_context import ServiceContext
@@ -304,27 +299,6 @@ def scenario_composition_root_wiring() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# 7. AnalysisPipelineAdapter (locked) still pure delegation -- functional
-#    re-proof, this stage touches nothing in that file.
-# ---------------------------------------------------------------------------
-def scenario_adapter_still_pure_delegation() -> None:
-    analysis_pipeline = _fresh_analysis_pipeline()
-    adapter = AnalysisPipelineAdapter(analysis_pipeline)
-    context = _fresh_context("BBCA.JK")
-
-    check(
-        adapter.health_check() == analysis_pipeline.health_check(),
-        "AnalysisPipelineAdapter.health_check() still pure delegation (Stage L11 did not touch this file)",
-    )
-    adapter_result = adapter.run(context)
-    direct_result = analysis_pipeline.run(_fresh_context("BBCA.JK"))
-    check(
-        {k: v.data for k, v in adapter_result.items()} == {k: v.data for k, v in direct_result.items()},
-        "AnalysisPipelineAdapter.run() still pure delegation (Stage L11 did not touch this file)",
-    )
-
-
 def main() -> int:
     scenarios = [
         scenario_output_parity_with_direct_call,
@@ -333,7 +307,6 @@ def main() -> int:
         scenario_stateless_across_calls,
         scenario_health_check_delegates,
         scenario_composition_root_wiring,
-        scenario_adapter_still_pure_delegation,
     ]
 
     for scenario in scenarios:

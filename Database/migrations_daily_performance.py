@@ -39,9 +39,7 @@ a daily performance row only has meaning relative to the account whose
 trading activity/equity it summarizes.
 
 ``start_timestamp``/``end_timestamp`` are ``TEXT NOT NULL``: the
-caller-supplied ISO-8601 boundaries of the period this row summarizes
-(see ``Business.daily_performance_service.DailyPerformanceService`` --
-this service never decides the period itself).
+caller-supplied ISO-8601 boundaries of the period this row summarizes.
 
 ``starting_equity``/``ending_equity`` are ``REAL NULL`` (nullable, no
 default), not ``REAL NOT NULL``: both depend entirely on a qualifying

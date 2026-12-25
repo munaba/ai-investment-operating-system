@@ -35,7 +35,6 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from Agents.base_agent import AgentStateError
 from Agents.executor import Executor
-from Agents.idx_stock_agent import IDXStockAgent
 from Agents.market_analysis_agent import MarketAnalysisAgent
 from Agents.memory import ConversationMemory
 from Agents.planner import Planner
@@ -73,6 +72,14 @@ class SpyInstrumentExtractor:
         self._log.record("extract")
         self.calls.append(text)
         return self._ticker
+
+
+class IDXStockAgent(MarketAnalysisAgent):
+    """Smallest concrete agent: MarketAnalysisAgent itself has no name."""
+
+    @property
+    def name(self) -> str:
+        return "idx_stock_agent"
 
 
 class SpyServicePipeline:

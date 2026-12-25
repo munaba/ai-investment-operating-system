@@ -450,7 +450,6 @@ def scenario_locked_surfaces_unchanged() -> None:
         "Orchestration.permissioned_tool",
         "Orchestration.agents_tool_permission_adapter",
         "Orchestration.base_skill",
-        "Orchestration.executor",
         "Orchestration.tool_registry",
         "Orchestration.tool_resolver",
         "Agents.tool_registry",

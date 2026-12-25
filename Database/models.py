@@ -600,8 +600,7 @@ class DailyPerformance:
     new row, never an in-place mutation.
 
     Every field is sourced from an already-real, already-verified
-    place (see ``Business.daily_performance_service.
-    DailyPerformanceService`` for exactly how each is derived) -- this
+    place -- this
     dataclass does not compute anything itself:
 
     * ``start_timestamp``/``end_timestamp`` -- supplied verbatim by

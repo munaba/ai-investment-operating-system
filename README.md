@@ -94,7 +94,7 @@ PYTHONPATH=. python -m pytest -q          # 300+ passed with a local data/ datab
 
 Tests never write to the live database: `Tests/conftest.py` points `DB_PATH` at a temporary file, and the few tests that read `data/investment_platform.db` open it read-only (and are skipped when it is absent).
 
-`Tests/` also holds about 300 standalone scenario scripts (no `def test_`); `Tests/conftest.py` runs them as pytest items with `-m script` (each gets a private migrated DB, ~4.5 min; `-m "not script"` for quick runs). To run one by hand from the repo root with `PYTHONPATH=.` and `DB_PATH` pointing at a scratch database. Retired sprint-snapshot scripts live in `Tests/archive/` (see its README).
+`Tests/` also holds about 280 standalone scenario scripts (no `def test_`); `Tests/conftest.py` runs them as pytest items with `-m script` (each gets a private migrated DB, ~4.5 min; `-m "not script"` for quick runs). To run one by hand from the repo root with `PYTHONPATH=.` and `DB_PATH` pointing at a scratch database.
 
 Dashboard smoke test (dashboard venv): `python -m pytest Dashboard/test_dashboard.py -q`.
 
@@ -130,7 +130,7 @@ Scheduler details: [Docs/SCHEDULER.md](Docs/SCHEDULER.md).
 
 ## Engineering notes
 
-- 300+ pytest tests plus 304 scenario scripts run as pytest items (`-m script`; CI runs them in parallel on Windows)
+- 400+ pytest tests plus about 280 scenario scripts run as pytest items (`-m script`; CI runs them in parallel on Windows)
 - Session scans throttled to one per 30 minutes (`AIOS_SESSION_SCAN_MIN_INTERVAL_MINUTES`) so a 5-minute scheduler tick does not hammer the market-data provider
 - Credentials are redacted from stored error text (`Core/redaction.py`); the public dashboard export uses a column allowlist
 - Global test for migration-version uniqueness (caught a version collision)

@@ -6,11 +6,8 @@ Design decisions this module implements (LOCKED baseline, Stage L11):
 
   1. Phase 1 uses Runtime as the execution kernel via ONE big Tool --
      ``AnalysisPipeline`` is not split into many Tools.
-  2. ``RuntimeAnalysisPipeline`` is a new facade class, not an evolution
-     of ``Orchestration.analysis_pipeline_adapter.AnalysisPipelineAdapter``.
-  3. ``AnalysisPipelineAdapter`` stays pure delegation, untouched --
-     it already has its own regression lock and is out of scope here.
-  4. The Tool handler is a private implementation detail of
+  2. ``RuntimeAnalysisPipeline`` is a facade class.
+  3. The Tool handler is a private implementation detail of
      ``RuntimeAnalysisPipeline`` (see :meth:`RuntimeAnalysisPipeline.run`)
      -- it is never registered as a standing, reusable Tool and is never
      exposed on the public API.

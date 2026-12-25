@@ -38,8 +38,7 @@ Scope (per this session's LOCKED design decisions):
 Untouched by this stage: Agents/planner.py, Providers/provider_selector.py,
 Providers/provider_manager.py, Core/composition_root.py, Core/runtime.py,
 Agents/executor.py, Core/approval.py, Providers/gemini.py,
-Providers/ollama.py, Core/startup_validation.py, Agents/idx_stock_agent.py,
-Agents/agent_tool_adapter.py, Services/service_context.py.
+Providers/ollama.py, Core/startup_validation.py, Services/service_context.py.
 
 Cakupan skenario (1-11, disepakati dengan user sebelum coding):
   1. Backward compatibility -- provider_name-only calls on BaseAgent,
@@ -56,15 +55,10 @@ Cakupan skenario (1-11, disepakati dengan user sebelum coding):
      requirement-path provider's .name.
   6. requirement=None -- the entire flow (state transitions, resolved
      name, provider used) stays identical to the pre-L7 baseline.
-  7. IDXStockAgent gets the new behavior automatically, with zero
-     modification to Agents/idx_stock_agent.py.
   8. Locked-file guard -- Planner, ProviderSelector, ProviderManager,
      CompositionRoot, Runtime, Executor, Approval, GeminiProvider,
-     OllamaProvider, IDXStockAgent, AgentToolAdapter, ServiceContext
+     OllamaProvider, ServiceContext
      source is unchanged by this stage.
-  9. AgentToolAdapter.execute()'s signature still only accepts
-     `provider_name` (no `requirement` slot) -- documented limitation,
-     not a regression.
   10. Mutual exclusivity -- provider_name + requirement given together:
       requirement wins, provider_name is ignored entirely (no error,
       no merge, no double lookup), matching Planner's own L4 contract.
@@ -92,7 +86,6 @@ if str(ROOT) not in sys.path:
 
 from Agents.base_agent import AgentStateError, BaseAgent
 from Agents.executor import Executor
-from Agents.idx_stock_agent import IDXStockAgent
 from Agents.market_analysis_agent import MarketAnalysisAgent
 from Agents.memory import ConversationMemory
 from Agents.planner import Planner
@@ -528,39 +521,6 @@ def scenario_requirement_none_identical_flow() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 7. IDXStockAgent -- zero modification, automatic new behavior
-# ---------------------------------------------------------------------------
-def scenario_idx_stock_agent_inherits_automatically() -> None:
-    print("\n[7] IDXStockAgent gets requirement routing with zero file changes")
-
-    _fresh_env()
-    log = CallLog()
-    planner, remote, local, manager = _build_planner_and_providers(log)
-    memory = ConversationMemory()
-    executor = Executor(tool_registry=planner._tool_registry)  # type: ignore[attr-defined]
-    extractor = SpyInstrumentExtractor(log)
-    pipeline = SpyServicePipeline(log)
-    builder = SpyToolContextBuilder(log)
-
-    idx_agent = IDXStockAgent(
-        planner,
-        memory,
-        executor,
-        None,
-        builder,
-        extractor,
-        pipeline,
-        planner._default_provider_name,  # type: ignore[attr-defined]
-    )
-
-    check("requirement" in inspect.signature(idx_agent.run).parameters, "IDXStockAgent.run() (inherited) exposes requirement param without its own file being touched")
-
-    reply = idx_agent.run(_msg("hi"), requirement=ProviderRequirement(local_only=True))
-    check(reply == "reply-from-l7_ollama_like", "IDXStockAgent honors requirement-based routing purely via inheritance")
-    check(planner.select_by_requirement_calls == 1, "IDXStockAgent: select_by_requirement() called exactly once")
-
-
-# ---------------------------------------------------------------------------
 # 8. Locked-file guard
 # ---------------------------------------------------------------------------
 def scenario_locked_files_unchanged() -> None:
@@ -581,8 +541,6 @@ def scenario_locked_files_unchanged() -> None:
         ROOT / "Core" / "approval.py",
         ROOT / "Providers" / "gemini.py",
         ROOT / "Providers" / "ollama.py",
-        ROOT / "Agents" / "idx_stock_agent.py",
-        ROOT / "Agents" / "agent_tool_adapter.py",
         ROOT / "Services" / "service_context.py",
     ]
     startup_validation_candidates = list(ROOT.rglob("startup_validation.py"))
@@ -615,19 +573,6 @@ def scenario_locked_files_unchanged() -> None:
     ):
         text = path.read_text(encoding="utf-8", errors="replace")
         check(expect in text, f"{path.relative_to(ROOT)} contains the expected Stage L7 change ('{expect}')")
-
-
-# ---------------------------------------------------------------------------
-# 9. AgentToolAdapter -- documented limitation, not a regression
-# ---------------------------------------------------------------------------
-def scenario_agent_tool_adapter_out_of_scope() -> None:
-    print("\n[9] AgentToolAdapter.execute() has no requirement slot (documented, out of scope)")
-
-    from Agents.agent_tool_adapter import AgentToolAdapter
-
-    sig = inspect.signature(AgentToolAdapter.execute)
-    params = list(sig.parameters.keys())
-    check(params == ["self", "user_input", "provider_name"], "AgentToolAdapter.execute() signature is unchanged by Stage L7 (no 'requirement' param)")
 
 
 # ---------------------------------------------------------------------------
@@ -701,9 +646,7 @@ def main() -> int:
         scenario_reuse_instance,
         scenario_service_context_provider_name,
         scenario_requirement_none_identical_flow,
-        scenario_idx_stock_agent_inherits_automatically,
         scenario_locked_files_unchanged,
-        scenario_agent_tool_adapter_out_of_scope,
         scenario_mutual_exclusivity,
         scenario_pipeline_independence,
     ]
