@@ -4,7 +4,7 @@ PaperReviewService``.
 
 Every scenario drives the REAL ``PaperReviewService`` against a real
 on-disk SQLite database and the REAL, unmodified ``JournalService``,
-``BriefApprovalService``, ``PaperTradingEngine``,
+``BriefOrders``, ``PaperTradingEngine``,
 ``StrategyPerformanceService``, and ``MarketRegimeAttributionService``
 -- no mocked business logic. Only the ``yfinance`` client underneath
 ``StockDataRepository`` is faked, following the exact pattern already
@@ -50,7 +50,6 @@ test file in this repository.
 from __future__ import annotations
 
 import sys
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -109,7 +108,6 @@ from Repository.persistence.position_repository import PositionRepository  # noq
 from Repository.persistence.risk_limits_repository import RiskLimitsRepository  # noqa: E402
 from Repository.persistence.trade_repository import TradeRepository  # noqa: E402
 from Repository.persistence.watchlist_repository import WatchlistRepository  # noqa: E402
-from Services.brief_approval_service import BriefApprovalService  # noqa: E402
 from Services.decision_brief_service import STATUS_SUCCESS  # noqa: E402
 from Services.journal_service import (  # noqa: E402
     DECISION_SKIP,
@@ -125,6 +123,10 @@ from Services.paper_review_service import (  # noqa: E402
     NOT_AVAILABLE,
     PaperReviewService,
 )
+try:
+    from _brief_orders import BriefOrders  # run as a script from Tests/
+except ImportError:  # pragma: no cover -- imported as Tests.<module>
+    from Tests._brief_orders import BriefOrders
 try:
     from _script_db import scenario_tempdir  # run as a script from Tests/
 except ImportError:  # pragma: no cover -- imported as Tests.<module>
@@ -231,7 +233,7 @@ def _build(tmp_dir: str, db_name: str, *, histories: Optional[Dict[str, pd.DataF
         kill_switch_engaged=False,
         max_order_value=1_000_000_000.0,
     )
-    brief_approval_service = BriefApprovalService(
+    brief_approval_service = BriefOrders(
         decision_brief_repository=brief_repo,
         brief_approval_repository=brief_approval_repo,
         paper_trading_engine=engine,
@@ -718,7 +720,7 @@ def scenario_traceability_preserved():
         check(trace.trade_id == real_approval.trade_id, "trace.trade_id matches the real BriefApproval.trade_id")
         check(
             approval_result.trade.trade_id == trace.trade_id,
-            "trace.trade_id matches the real Trade actually returned by BriefApprovalService",
+            "trace.trade_id matches the real Trade of the submitted brief",
         )
 
 

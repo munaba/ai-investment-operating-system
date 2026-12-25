@@ -87,7 +87,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from Business.maximum_drawdown_engine import MaximumDrawdownEngine
-from Business.unrealized_pnl_engine import UnrealizedPnLEngine, signed_quantity
+from Business.unrealized_pnl_engine import UnrealizedPnLEngine
 from Core.exceptions import ValidationError
 from Database.models import PortfolioSnapshot
 from Database.position_constants import POSITION_STATUSES
@@ -195,31 +195,10 @@ class PortfolioSnapshotService:
 
         market_value = 0.0
         unrealized_pnl = 0.0
-        valuation_statuses = []
         for position in open_positions:
             result = self._unrealized_pnl_engine.calculate(position)
-            market_value += result.market_price * signed_quantity(position)
+            market_value += result.market_price * position.quantity
             unrealized_pnl += result.unrealized_pnl
-            if result.valuation_status is not None:
-                valuation_statuses.append(result.valuation_status)
-
-        # Phase G Task 3: portfolio-level valuation freshness summary.
-        # Only meaningful when the injected UnrealizedPnLEngine has
-        # freshness tracking enabled (see that engine's module
-        # docstring) -- every open position then reports a non-None
-        # ``valuation_status``. ``None`` here (unchanged from the
-        # pre-Phase-G-Task-3 default) when freshness tracking is
-        # disabled, or when there are no open positions to report on.
-        # "STALE" wins over "FRESH" whenever any single position had
-        # to fall back to a retained last-good price -- a portfolio
-        # review must not report the whole snapshot as trustworthy
-        # when even one input to it was not.
-        if not valuation_statuses:
-            valuation_status = None
-        elif any(status == "STALE" for status in valuation_statuses):
-            valuation_status = "STALE"
-        else:
-            valuation_status = "FRESH"
 
         realized_pnl = sum(p.realized_pnl for p in all_positions)
 
@@ -242,7 +221,6 @@ class PortfolioSnapshotService:
             drawdown=drawdown_result.maximum_drawdown,
             timestamp=timestamp,
             exposure=None,
-            valuation_status=valuation_status,
         )
 
     def get_equity_curve(

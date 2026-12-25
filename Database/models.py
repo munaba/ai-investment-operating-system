@@ -580,83 +580,6 @@ class PortfolioSnapshot:
     fails the whole snapshot (``ValidationError``) rather than being
     persisted, per ``PortfolioSnapshotService.take_snapshot``."""
 
-@dataclass
-class DailyPerformance:
-    """One row of the ``daily_performance`` table (see
-    ``Database.migrations_daily_performance.DAILY_PERFORMANCE_MIGRATIONS``).
-
-    ``daily_performance_id`` is a surrogate autoincrement integer,
-    mirroring ``PortfolioSnapshot.snapshot_id``/``Trade.trade_id``/
-    ``Position.position_id``/``Order.order_id`` rather than
-    ``Account.account_id``: a daily performance row has no stable
-    natural key of its own -- the same ``account_id`` reappears across
-    many distinct periods summarized over time.
-
-    Immutable entity (LOCKED design decision, Activation 5.3): like
-    ``Trade``/``PortfolioSnapshot``, a ``DailyPerformance`` row is
-    never updated or deleted once recorded -- it is an append-only
-    summary of one account's trading performance over
-    ``[start_timestamp, end_timestamp]``. Any future correction is a
-    new row, never an in-place mutation.
-
-    Every field is sourced from an already-real, already-verified
-    place -- this
-    dataclass does not compute anything itself:
-
-    * ``start_timestamp``/``end_timestamp`` -- supplied verbatim by
-      the caller; this entity does not decide its own period.
-    * ``starting_equity``/``ending_equity`` -- the ``PortfolioSnapshot.
-      equity`` of the latest snapshot at/before ``start_timestamp``/
-      ``end_timestamp`` respectively. ``Optional[float]``, ``None``
-      when no qualifying snapshot exists -- a real structural
-      limitation (this account was never snapshotted in range), never
-      fabricated as ``0.0`` or otherwise.
-    * ``realized_result`` -- summed across every ``Position`` row
-      (open and closed) for this account, straight off
-      ``Position.realized_pnl``, mirroring
-      ``PortfolioSnapshot.realized_pnl``.
-    * ``unrealized_result`` -- summed across this account's OPEN
-      positions using the existing, LOCKED
-      ``Business.unrealized_pnl_engine.UnrealizedPnLEngine`` (the sole
-      business owner of unrealized P/L) -- never recomputed here.
-    * ``fees``/``tax`` -- summed across this account's ``Trade`` rows
-      whose ``executed_at`` falls within
-      ``[start_timestamp, end_timestamp]``, straight off
-      ``Trade.fee``/``Trade.tax``.
-    * ``net_result`` -- ``realized_result + unrealized_result - fees
-      - tax``; a direct derivation, not a separately fabricated value
-      and not owned by any dedicated engine.
-    * ``drawdown`` -- computed by the existing, LOCKED
-      ``Business.maximum_drawdown_engine.MaximumDrawdownEngine`` over
-      the real ``PortfolioSnapshot.equity`` curve within this period
-      -- this dataclass never reimplements the peak/drawdown formula.
-    * ``number_of_signals`` -- ``Optional[int]``, always ``None`` at
-      this Activation. NOT VERIFIABLE / GAP -- the Activation 5.3
-      audit found no ``Signal`` entity in the codebase, and
-      ``RankingSnapshot`` is a different, per-symbol scan-run record
-      that does not qualify as a substitute. Never fabricated.
-    * ``number_of_executions`` -- the count of this account's
-      ``Trade`` rows within ``[start_timestamp, end_timestamp]``.
-    * ``timestamp`` -- the real UTC instant this row was composed,
-      ``datetime.now(timezone.utc).isoformat()`` -- the same pattern
-      already used for ``PortfolioSnapshot.timestamp``.
-    """
-
-    daily_performance_id: int
-    account_id: str
-    start_timestamp: str
-    end_timestamp: str
-    realized_result: float
-    unrealized_result: float
-    fees: float
-    tax: float
-    net_result: float
-    drawdown: float
-    number_of_executions: int
-    timestamp: str
-    starting_equity: Optional[float] = None
-    ending_equity: Optional[float] = None
-    number_of_signals: Optional[int] = None
 
 @dataclass
 class RiskLimits:
@@ -913,47 +836,6 @@ class TelegramInboundState:
     state_key: str
     last_update_id: Optional[int]
     updated_at: str
-
-
-@dataclass
-class ValuationObservation:
-    """One row of the ``valuation_observations`` table (see
-    ``Database.migrations_valuation_observations.
-    VALUATION_OBSERVATIONS_MIGRATIONS``, migration version=28).
-
-    Phase G Task 3 ("Valuation Freshness + Paper Review Inputs"): the
-    most recent market price this process genuinely observed for one
-    ``(account_id, symbol)`` pair, kept durable so a valuation can
-    still be labelled (rather than silently fabricated) after a
-    provider failure or a process restart. One row per
-    ``(account_id, symbol)`` (composite primary key), overwritten in
-    place on each new successful observation -- this is a "last known
-    good" cache, not an append-only history.
-
-    Every field is either read verbatim from
-    ``Orchestration.market_price_tool.MarketPriceTool``'s own output
-    (``price``) or the real moment that output was obtained
-    (``observed_at``) -- never fabricated, interpolated, or
-    re-stamped to "now" on a later read.
-
-    Attributes:
-        account_id: The account this observation's position belongs
-            to (a price is scoped per account since valuation review
-            is per-account, mirroring every other per-account table).
-        symbol: The ticker this observation is for.
-        price: The observed market price at ``observed_at``.
-        observed_at: ISO-8601 UTC timestamp of the moment ``price``
-            was genuinely obtained. Preserved verbatim across reads.
-        source: Free-text label identifying where this observation
-            came from (e.g. ``"market_price_tool"``), carried through
-            for audit purposes only.
-    """
-
-    account_id: str
-    symbol: str
-    price: float
-    observed_at: str
-    source: str
 
 
 @dataclass
