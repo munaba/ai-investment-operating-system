@@ -36,14 +36,12 @@ test file in this repository.
 
 from __future__ import annotations
 
-import io
 import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import redirect_stdout
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -336,7 +334,7 @@ def scenario_8_manual_only_never_automatic() -> None:
     ]
     check(len(call_sites) == 1, f"create_backup() is called from exactly one place in main.py, found {len(call_sites)}: {call_sites}")
 
-    for forbidden in ("run_init(", "run_doctor_command(", "_run_report_daily(", "_run_paper_buy_command(", "_run_paper_sell_command("):
+    for forbidden in ("run_init(", "run_doctor_command(", "_run_report_daily(", "_run_paper_command("):
         idx = main_source.find(forbidden)
         check(idx != -1, f"sanity: {forbidden} still exists in main.py")
 

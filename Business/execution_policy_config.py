@@ -95,6 +95,12 @@ class ExecutionPolicy:
     slippage_rate: float = _DEFAULT_SLIPPAGE_RATE
     buying_power_policy: str = _DEFAULT_BUYING_POWER_POLICY
 
+    def fee_and_tax(self, action: str, order_value: float) -> tuple[float, float]:
+        """Broker fee and tax in rupiah. IDX taxes only sales."""
+        if action == "BUY":
+            return order_value * self.buy_fee_rate, 0.0
+        return order_value * self.sell_fee_rate, order_value * self.sell_tax_rate
+
 
 def load_execution_policy() -> ExecutionPolicy:
     """Load ``ExecutionPolicy`` from environment configuration.

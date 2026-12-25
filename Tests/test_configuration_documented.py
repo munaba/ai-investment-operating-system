@@ -11,27 +11,21 @@ from pathlib import Path
 
 import pytest
 
-from Business.crypto_fee_policy import load_crypto_fee_policy
-from Business.crypto_price_policy import load_crypto_price_policy
-from Business.crypto_quantity_policy import load_crypto_quantity_policy
 from Business.ranking_weights_config import load_ranking_weights
 from Core.config import Config
 
 _ROOT = Path(__file__).resolve().parent.parent
 _DOC = _ROOT / "Docs" / "CONFIGURATION.md"
 _CODE_DIRS = (
-    "Agents", "Business", "Core", "Dashboard", "Database", "Evaluation",
-    "Orchestration", "Providers", "Repository", "Services", "ops",
+    "Business", "Core", "Dashboard", "Database", "Evaluation",
+    "Orchestration", "Repository", "Services", "ops",
 )
-_GETTERS = {"get_str", "get_int", "get_float", "get_bool", "getenv", "env_get"}
+_GETTERS = {"_optional_limit", "get_str", "get_int", "get_float", "get_bool", "getenv", "env_get"}
 #: Needs an underscore, which also leaves out OS variables such as LOCALAPPDATA.
 _VARIABLE = re.compile(r"[A-Z][A-Z0-9]*(_[A-Z0-9]+)+")
 
 #: Files that build names with f-strings, and the loaders that read them.
 _DYNAMIC_LOADERS = {
-    "Business/crypto_fee_policy.py": lambda: load_crypto_fee_policy("BTC-USD"),
-    "Business/crypto_price_policy.py": lambda: load_crypto_price_policy("BTC-USD"),
-    "Business/crypto_quantity_policy.py": lambda: load_crypto_quantity_policy("BTC-USD"),
     "Business/ranking_weights_config.py": load_ranking_weights,
 }
 

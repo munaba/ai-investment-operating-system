@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
-
-from Providers import Message
+from typing import Any, Dict, Optional
 
 
 @dataclass
@@ -22,7 +20,6 @@ class ServiceContext:
         request_id: Unique identifier correlating this request across
             logs/services (e.g. a UUID4 string).
         user_input: The raw end-user input that triggered this request.
-        conversation_history: The conversation so far, oldest first.
         metadata: Optional free-form extra context (e.g. session id,
             locale, feature flags) that services may read.
     """
@@ -31,7 +28,6 @@ class ServiceContext:
     provider_name: str
     request_id: str
     user_input: str
-    conversation_history: List[Message] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def get_metadata(self, key: str, default: Optional[Any] = None) -> Any:

@@ -107,7 +107,6 @@ def main() -> None:
         "commit": commit,
         "L2_expectancy_golden": details["L2_expectancy_golden"],
         "L2_max_drawdown_golden": details["L2_max_drawdown_golden"],
-        "L2_forex_max_loss_golden": details["L2_forex_max_loss_golden"],
         "L2_position_performance_golden": details["L2_position_performance_golden"],
         "L2_profit_factor_golden": details["L2_profit_factor_golden"],
         "L2_expectancy_property": details["L2_expectancy_property"],
@@ -115,8 +114,6 @@ def main() -> None:
         "L2_position_performance_property": details["L2_position_performance_property"],
         "L2_profit_factor_property": details["L2_profit_factor_property"],
         "L1_failed_checks": details["L1_data"]["failed"],
-        "L4_recall": details.get("L4_llm_grounding"),
-        "L4_fpr": details.get("L4_llm_grounding"),
         "L3_abstain_synthetic": details["L3_abstain_calibration_synthetic"],
     }
     

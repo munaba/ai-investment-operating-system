@@ -28,9 +28,7 @@ Scope boundary through Activation 1.3: this module created the
 database, the migration bookkeeping table, and ran schema migrations
 only -- no paper account, no default currency/watchlist entry, no
 other application bootstrap data, and no requirement on any
-LLM/data-provider/Telegram credential or connectivity (see
-``main.py``'s dispatch comment for why ``init`` must be reachable
-before ``validate_runtime_environment()``).
+Telegram credential or connectivity.
 
 Activation 1.4 extends this, *after* migrations succeed, with the
 minimum application bootstrap from ``Core.bootstrap.run_bootstrap``:

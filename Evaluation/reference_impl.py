@@ -12,7 +12,6 @@ Add a faster reference only if a divergence ever proves to be an engine bug.
 
 from __future__ import annotations
 
-from decimal import Decimal
 from typing import List
 
 
@@ -81,47 +80,6 @@ def ref_profit_factor(gross_profit: float, gross_loss: float) -> float:
     return gross_profit / gross_loss
 
 
-# ---------------------------------------------------------------------------
-# Business/forex_max_loss_policy.py -- calculate_maximum_loss
-# Contract (docstring L127-130):
-#     pip_distance = abs(entry_price - stop_loss) / pip_size
-#     maximum_loss = pip_distance * pip_value
-# Supported pip-value pairs (via forex_pip_policy): USD-quoted only.
-# ---------------------------------------------------------------------------
-
-SUPPORTED_PAIRS = ("EUR/USD", "GBP/USD")
-
-# Pip size: standard 1 pip == 0.0001 for non-JPY, 0.01 for JPY pairs.
-PIP_SIZE = Decimal("0.0001")
-
-
-def ref_forex_maximum_loss(
-    pair: str, entry_price: float, stop_loss: float, quantity: float
-) -> Decimal:
-    """Naive string/Decimal reference -- no rounding applied."""
-    candidate = pair.strip().upper()
-    if "/" in candidate:
-        base, quote = candidate.split("/")
-        normalized = f"{base}/{quote}"
-    elif len(candidate) == 6 and candidate.isalpha():
-        normalized = f"{candidate[:3]}/{candidate[3:]}"
-    else:
-        raise ValueError(f"malformed pair: {pair!r}")
-    if normalized not in SUPPORTED_PAIRS:
-        raise ValueError(f"unsupported pair: {pair!r} -> {normalized!r} not in {SUPPORTED_PAIRS}")
-
-    entry = Decimal(str(entry_price))
-    stop = Decimal(str(stop_loss))
-    qty = Decimal(str(quantity))
-
-    if entry <= 0 or stop <= 0 or qty <= 0:
-        raise ValueError("all inputs must be strictly positive")
-
-    pip_size = PIP_SIZE
-    distance = abs(entry - stop)
-    # pip_value == pip_size * quantity (USD-quoted pair, quote == USD)
-    pip_value = pip_size * qty
-    return (distance / pip_size) * pip_value
 # ---------------------------------------------------------------------------
 # Business/position_performance_engine.py -- PositionPerformanceEngine.calculate
 # Contract: computes win/loss/breakeven counts, gross profit/loss, net profit,

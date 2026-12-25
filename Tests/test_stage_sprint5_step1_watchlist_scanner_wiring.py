@@ -51,7 +51,6 @@ from typing import Any, List
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from Agents.market_analysis_agent import MarketAnalysisAgent as AgentsMarketAnalysisAgent  # noqa: E402
 from Core.composition_root import ApplicationGraph, build_application  # noqa: E402
 from Orchestration.market_analysis_agent import MarketAnalysisAgent  # noqa: E402
 from Orchestration.task import Task  # noqa: E402
@@ -76,10 +75,7 @@ def check(condition: bool, description: str) -> None:
 
 def scenario_graph_builds_without_raising() -> ApplicationGraph:
     """build_application() still builds without raising after this addition."""
-    graph = build_application(
-        provider_name="gemini-sprint5-step1-test",
-        agent_name="sprint5-step1-test-agent",
-    )
+    graph = build_application()
     check(isinstance(graph, ApplicationGraph), "build_application() returns an ApplicationGraph")
     return graph
 
@@ -98,55 +94,17 @@ def scenario_watchlist_repository_present_and_real(graph: ApplicationGraph) -> N
 
 
 def scenario_market_analysis_agent_present_and_real(graph: ApplicationGraph) -> None:
-    """graph.market_analysis_agent is the Orchestration MarketAnalysisAgent,
-    never the unrelated Agents.MarketAnalysisAgent ABC."""
+    """graph.market_analysis_agent is the Orchestration MarketAnalysisAgent."""
     check(
         isinstance(graph.market_analysis_agent, MarketAnalysisAgent),
         "graph.market_analysis_agent is an Orchestration.market_analysis_agent.MarketAnalysisAgent instance",
-    )
-    check(
-        not isinstance(graph.market_analysis_agent, AgentsMarketAnalysisAgent),
-        "graph.market_analysis_agent is NOT an Agents.market_analysis_agent.MarketAnalysisAgent (unrelated ABC)",
-    )
-
-
-def scenario_market_analysis_agent_independent_of_trading_decision_agent(graph: ApplicationGraph) -> None:
-    """graph.market_analysis_agent's MarketAnalysisSkill is NOT the same
-    *instance* TradingDecisionAgent uses -- no Skill sharing, no
-    refactor of either Agent. Activation 2.2 (Production Dependency
-    Resolver): both Skill instances now resolve tools through the same
-    single production ToolResolver, so a resolver is present on both
-    -- neither is left with a missing/fake resolver, and no second,
-    independently-constructed ToolRegistry/ToolResolver exists in the
-    graph."""
-    tda_market_skill = graph.trading_decision_agent._market_analysis_skill
-    maa_market_skill = graph.market_analysis_agent._market_analysis_skill
-    check(
-        tda_market_skill is not maa_market_skill,
-        "market_analysis_agent's MarketAnalysisSkill is a distinct instance from TradingDecisionAgent's",
-    )
-    check(
-        hasattr(maa_market_skill, "_resolve_tool"),
-        "market_analysis_agent's MarketAnalysisSkill now has _resolve_tool injected (Activation 2.2 fix)",
-    )
-    check(
-        hasattr(tda_market_skill, "_resolve_tool"),
-        "TradingDecisionAgent's own MarketAnalysisSkill still has its _resolve_tool",
-    )
-    check(
-        maa_market_skill._resolve_tool.__self__ is tda_market_skill._resolve_tool.__self__,
-        "both MarketAnalysisSkill instances are bound to the exact same production ToolResolver "
-        "(no second, independently-constructed ToolRegistry/ToolResolver)",
     )
 
 
 def scenario_build_application_is_idempotent() -> None:
     """Calling build_application() a second time does not raise (re-entrant
     registries), same guarantee every other addition in this module keeps."""
-    build_application(
-        provider_name="gemini-sprint5-step1-test-2",
-        agent_name="sprint5-step1-test-agent-2",
-    )
+    build_application()
     check(True, "build_application() can be called a second time without raising")
 
 
@@ -249,7 +207,6 @@ def main() -> int:
     scenarios_needing_graph = [
         scenario_watchlist_repository_present_and_real,
         scenario_market_analysis_agent_present_and_real,
-        scenario_market_analysis_agent_independent_of_trading_decision_agent,
     ]
     if graph is not None:
         for scenario in scenarios_needing_graph:

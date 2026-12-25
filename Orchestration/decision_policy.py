@@ -48,9 +48,7 @@ class DecisionPolicy:
     DecisionPolicy never constructs, imports, or references any of the
     above, and does not import composition_root. It receives a plain
     ``decision`` object (with ``action`` and ``confidence`` attributes)
-    and returns a ``DecisionPolicyResult``. It is not wired into
-    StockAgent, RuntimeAnalysisPipeline, or ApplicationGraph -- it exists
-    only as a standalone component, for a future stage to wire up.
+    and returns a ``DecisionPolicyResult``. ``TradeAttributionEngine`` uses it.
     """
 
     # Read-only lookup table (never mutated). Not annotated ClassVar because

@@ -43,9 +43,7 @@ Run directly:
 
 from __future__ import annotations
 
-import subprocess
 import sys
-import tempfile
 import traceback
 from pathlib import Path
 from typing import Any, Dict, List
@@ -438,39 +436,6 @@ def scenario_no_duplicate_order_executed() -> None:
 # ---------------------------------------------------------------------------
 # Regression -- 6.1, 6.2, PaperTradingEngine, notification, Activation 5.x
 # ---------------------------------------------------------------------------
-def scenario_regression_suites_still_pass() -> None:
-    suite_files = [
-        "test_paper_trading_engine.py",
-        "test_stage_sprint4_step9_paper_trading_engine_wiring.py",
-        "test_notification_event.py",
-        "test_notification_builder.py",
-        "test_notification_dispatcher.py",
-        "test_notification_manager.py",
-        "test_telegram_notification_channel.py",
-        "test_stage_sprint7_step7_notification_wiring.py",
-        "test_activation6_1_telegram_credential_wiring.py",
-        "test_activation6_2_notification_failure_propagation.py",
-        "test_activation5_1_decision_linkage.py",
-        "test_activation5_6_wiring.py",
-        "activation5_5_acceptance_proof.py",
-        "activation5_6_acceptance_proof.py",
-    ]
-    for suite_file in suite_files:
-        suite_path = _PROJECT_ROOT / "Tests" / suite_file
-        check(suite_path.is_file(), f"{suite_file} still exists")
-        result = subprocess.run(
-            [sys.executable, str(suite_path)],
-            cwd=str(_PROJECT_ROOT),
-            capture_output=True,
-            text=True,
-        )
-        check(
-            result.returncode == 0,
-            f"REGRESSION: {suite_file} still exits 0 "
-            f"[stderr tail: {result.stderr[-400:] if result.returncode != 0 else ''}]",
-        )
-
-
 def main() -> int:
     scenarios = [
         scenario_success_commits_then_notifies,
@@ -478,7 +443,6 @@ def main() -> int:
         scenario_notification_failure_does_not_roll_back_trade,
         scenario_restart_preserves_correct_state,
         scenario_no_duplicate_order_executed,
-        scenario_regression_suites_still_pass,
     ]
 
     for scenario in scenarios:

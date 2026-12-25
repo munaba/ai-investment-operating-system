@@ -1,14 +1,6 @@
 """
 Pytest fixtures for Tests/.
 
-- `fx`: returns the `Fixtures` dataclass instance from `E2e_test.setup_fixtures()`.
-        8 tests in `E2e_test.py` consume this fixture.
-
-- `services`: returns the `services` dict built in
-        `integration_test.test_instantiation_and_health_checks()` (which already
-        returns the dict it builds). 2 tests in `integration_test.py` consume
-        this fixture.
-
 - `cleanup_db_connections` (session-scoped, autouse): at session end,
   calls ``DatabaseManager.close_all()`` / ``SQLiteDatabase.close_all()`` on a
   real instance backed by ``DatabaseConfig.from_env()`` to close every tracked
@@ -28,17 +20,15 @@ from pathlib import Path
 
 # Before any AIOS import: python-dotenv searches parent folders, so a checkout
 # below C:\AIOS (every worktree) would pick up the live .env, and a test could
-# send real Telegram messages or use the paid AI key. Without any .env a local
+# send real Telegram messages. Without any .env a local
 # run also has the same settings as CI.
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
-for _secret in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "GEMINI_API_KEY"):
+for _secret in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
     os.environ[_secret] = ""
 
 import pytest
 
 from Database.sqlite_database import SQLiteDatabase, close_all_instances
-from Tests.E2e_test import setup_fixtures
-from Tests.integration_test import test_instantiation_and_health_checks
 
 
 # --------------------------------------------------------------------------
@@ -193,18 +183,3 @@ def cleanup_db_connections():
     """
     yield
     close_all_instances()
-
-
-@pytest.fixture(name="fx")
-def fx():
-    """Wrap E2e_test.setup_fixtures() — registers providers/tools/services."""
-    return setup_fixtures()
-
-
-@pytest.fixture(name="services")
-def services():
-    """Wrap integration_test.test_instantiation_and_health_checks() — instantiates
-    StockService / ChartService / NewsService / BacktestService / NotificationService
-    and returns the dict consumed by test_chain_success_path and test_fail_paths.
-    """
-    return test_instantiation_and_health_checks()

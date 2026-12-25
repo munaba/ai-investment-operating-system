@@ -58,9 +58,7 @@ Run directly:
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
-import tempfile
 import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -150,10 +148,7 @@ def _build_graph(tmp_dir: str):
 
     rc = run_init()
     check(rc == 0, "run_init() exited 0 on a brand-new database (setup)")
-    graph = build_application(
-        provider_name="gemini-activation6-2-test",
-        agent_name="activation6-2-test-agent",
-    )
+    graph = build_application()
     return graph
 
 
@@ -390,33 +385,6 @@ def scenario_no_trading_imports_in_notification_layer() -> None:
 # ---------------------------------------------------------------------------
 # Scenario 6 -- regression
 # ---------------------------------------------------------------------------
-def scenario_regression_suites_still_pass() -> None:
-    suite_files = [
-        "test_notification_event.py",
-        "test_notification_dispatcher.py",
-        "test_notification_manager.py",
-        "test_telegram_notification_channel.py",
-        "test_stage_sprint7_step7_notification_wiring.py",
-        "test_activation6_1_telegram_credential_wiring.py",
-        "test_activation5_6_wiring.py",
-        "activation5_6_acceptance_proof.py",
-    ]
-    for suite_file in suite_files:
-        suite_path = _PROJECT_ROOT / "Tests" / suite_file
-        check(suite_path.is_file(), f"{suite_file} still exists")
-        result = subprocess.run(
-            [sys.executable, str(suite_path)],
-            cwd=str(_PROJECT_ROOT),
-            capture_output=True,
-            text=True,
-        )
-        check(
-            result.returncode == 0,
-            f"S6: {suite_file} still exits 0 (regression) "
-            f"[stderr tail: {result.stderr[-400:] if result.returncode != 0 else ''}]",
-        )
-
-
 def main() -> int:
     scenarios = [
         scenario_success_is_treated_as_success,
@@ -426,7 +394,6 @@ def main() -> int:
         scenario_no_silent_success_at_any_layer,
         scenario_failure_does_not_mutate_trading_state,
         scenario_no_trading_imports_in_notification_layer,
-        scenario_regression_suites_still_pass,
     ]
 
     for scenario in scenarios:

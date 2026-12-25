@@ -37,10 +37,8 @@ from __future__ import annotations
 
 import os
 import shutil
-import sqlite3
 import sys
 import tempfile
-import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -151,57 +149,6 @@ def scenario_a_healthy_core_environment() -> None:
             print(f"    unexpected exception: {exc}")
     check(completed, "run_doctor() completes without raising on a real, unmodified environment")
     check(report.overall_status in (doctor.READY, doctor.OPTIONAL_MISSING, doctor.BLOCKED), "overall_status is one of the three defined buckets")
-
-
-def scenario_b_missing_optional_provider() -> None:
-    print("\n[Scenario B] Missing optional (inactive) provider dependency")
-    doctor = _fresh_import_doctor()
-
-    # Force google-genai to look absent regardless of what's actually
-    # pip-installed in the sandbox running this suite -- the point of
-    # this scenario is the *classification* (inactive + absent ->
-    # OPTIONAL MISSING, never BLOCKED), not this machine's package set.
-    original_find_spec = doctor.importlib.util.find_spec
-
-    def _fake_find_spec(name, *args, **kwargs):
-        if name == "google.genai":
-            return None
-        return original_find_spec(name, *args, **kwargs)
-
-    env = _clear_all_doctor_env()
-    env["ACTIVE_PROVIDER"] = "ollama"
-    env["OLLAMA_HOST"] = "http://127.0.0.1:1"  # unreachable, but only gemini-vs-ollama matters here
-    env["OLLAMA_MODEL"] = "llama3"
-    doctor.importlib.util.find_spec = _fake_find_spec
-    try:
-        with _EnvSandbox(**env):
-            deps_section = doctor._check_dependencies()
-    finally:
-        doctor.importlib.util.find_spec = original_find_spec
-
-    gemini_check = next(c for c in deps_section.checks if "gemini provider" in c.label)
-    check(
-        gemini_check.status == doctor.OPTIONAL_MISSING,
-        f"google-genai (absent, inactive) is OPTIONAL MISSING (not BLOCKED) when ACTIVE_PROVIDER=ollama, got {gemini_check.status}",
-    )
-
-
-def scenario_c_active_provider_missing() -> None:
-    print("\n[Scenario C] Active provider missing dependency/config -> BLOCKED")
-    doctor = _fresh_import_doctor()
-    env = _clear_all_doctor_env()
-    env["ACTIVE_PROVIDER"] = "gemini"  # GEMINI_API_KEY/GEMINI_MODEL left unset
-    with _EnvSandbox(**env):
-        provider_section = doctor._check_provider()
-    check(
-        provider_section.status == doctor.BLOCKED,
-        f"Active Provider section is BLOCKED when GEMINI_API_KEY/GEMINI_MODEL are unset, got {provider_section.status}",
-    )
-    credential_check = next(c for c in provider_section.checks if c.label == "Credential/config present")
-    check(
-        "GEMINI_API_KEY" in credential_check.detail and "GEMINI_MODEL" in credential_check.detail,
-        "the missing-credential reason names both GEMINI_API_KEY and GEMINI_MODEL",
-    )
 
 
 def scenario_d_telegram_missing() -> None:
@@ -341,26 +288,6 @@ def scenario_h_data_provider_missing() -> None:
     check("READY" not in [c.status for c in section.checks], "missing yfinance is never silently reported READY")
 
 
-def scenario_i_provider_unreachable() -> None:
-    print("\n[Scenario I] Provider unreachable (Ollama, bad host) -- bounded time, no hang")
-    doctor = _fresh_import_doctor()
-    env = _clear_all_doctor_env()
-    env["ACTIVE_PROVIDER"] = "ollama"
-    env["OLLAMA_HOST"] = "http://127.0.0.1:1"  # connection refused, fast-fail
-    env["OLLAMA_MODEL"] = "llama3"
-    started = time.monotonic()
-    with _EnvSandbox(**env):
-        section = doctor._check_provider()
-    elapsed = time.monotonic() - started
-    check(section.status == doctor.BLOCKED, f"unreachable Ollama host is BLOCKED, got {section.status}")
-    check(elapsed < 10.0, f"doctor did not hang -- provider check took {elapsed:.2f}s (bounded by a short internal timeout)")
-    reachable_check = next(c for c in section.checks if c.label == "Provider reachable")
-    check(
-        "did not respond" in reachable_check.detail or "refused" in reachable_check.detail.lower(),
-        "failure reason is explicit, not silently swallowed",
-    )
-
-
 def scenario_j_regression() -> None:
     print("\n[Scenario J] Existing command regression")
     import subprocess
@@ -384,15 +311,7 @@ def scenario_j_regression() -> None:
     check("AIOS DOCTOR" in result.stdout, "'python main.py doctor' prints the diagnostic report to stdout")
     check("Traceback" not in result.stdout, "'python main.py doctor' does not crash with an unhandled traceback")
 
-    # J2: plain `python main.py` (no argv) still reaches the same
-    # build_application() this file's other scenarios exercise -- proves
-    # the "doctor" dispatch branch is a no-op for every other invocation.
-    # (Activation 1.5 LOCKED DECISION OVERRIDE: validation now happens at
-    # the command boundary, not at startup, so an empty-stdin session
-    # that never types a command -- e.g. "auto "/chat -- no longer
-    # crashes with ConfigurationError here; it builds the app and exits
-    # cleanly on EOF, exit code 0. This supersedes the pre-Activation-1.5
-    # assertion that this crashed with a missing-provider error.)
+    # J2: plain `python main.py` is not swallowed by the "doctor" command.
     result_plain = subprocess.run(
         [sys.executable, "main.py"],
         cwd=str(ROOT),
@@ -403,9 +322,8 @@ def scenario_j_regression() -> None:
         timeout=30,
     )
     check(
-        result_plain.returncode == 0 and "Traceback" not in result_plain.stderr,
-        "'python main.py' (no argv, no REPL input) builds the app and exits cleanly "
-        "-- validation is deferred to the command boundary (Activation 1.5), not raised at startup",
+        result_plain.returncode == 2 and "Traceback" not in result_plain.stderr,
+        "'python main.py' without a command prints the usage and exits 2",
     )
 
     # J3: doctor is importable and callable as a library entry point too
@@ -455,14 +373,11 @@ def scenario_no_silent_failure() -> None:
 
 if __name__ == "__main__":
     scenario_a_healthy_core_environment()
-    scenario_b_missing_optional_provider()
-    scenario_c_active_provider_missing()
     scenario_d_telegram_missing()
     scenario_e_database_missing()
     scenario_f_database_ready()
     scenario_g_migration_pending()
     scenario_h_data_provider_missing()
-    scenario_i_provider_unreachable()
     scenario_j_regression()
     scenario_exit_code_contract()
     scenario_no_silent_failure()

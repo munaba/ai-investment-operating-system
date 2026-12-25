@@ -180,25 +180,7 @@ class Config:
             raise ConfigurationError(
                 f"Environment variable '{key}' is not a valid float: {value!r}"
             ) from exc
- 
-    def validate(self, required_keys: List[str]) -> None:
-        """Validate that all required environment variables are present.
- 
-        Args:
-            required_keys: List of environment variable names that must be
-                set (non-``None``) for the application to run correctly.
- 
-        Raises:
-            ConfigurationError: If one or more required keys are missing.
-                The exception's ``details`` contain the list of missing keys.
-        """
-        missing = [key for key in required_keys if os.getenv(key) is None]
-        if missing:
-            raise ConfigurationError(
-                f"Missing required environment variable(s): {', '.join(missing)}",
-                details={"missing_keys": missing},
-            )
- 
+
     def as_dict(self, keys: List[str]) -> Dict[str, Optional[str]]:
         """Return a snapshot of selected configuration values as a dict.
  

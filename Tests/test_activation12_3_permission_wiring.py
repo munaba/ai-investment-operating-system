@@ -81,7 +81,7 @@ def check(condition: bool, message: str) -> None:
 def test_a_composition():
     """Build the real market-tool resolver; assert the resolved object
     is permission-aware."""
-    resolver, _tool_manager = _build_market_tool_resolver(PermissionContext())
+    resolver = _build_market_tool_resolver()
     check(isinstance(resolver, ToolResolver), "resolver construction succeeds")
 
     for tool_name, tool_cls in (
@@ -115,7 +115,7 @@ def test_b_read_only():
 
     # Also prove it through the real composition-root resolver, without
     # hitting the network: only the permission decision is exercised.
-    resolver, _tool_manager = _build_market_tool_resolver(PermissionContext())
+    resolver = _build_market_tool_resolver()
     resolved = resolver.resolve("market_price")
     from Orchestration.tool_permission_enforcer import authorize_tool
 
@@ -203,7 +203,7 @@ def test_h_backward_compatible_existing_tool():
     """At least one existing production tool invocation still works
     through the normal execution path (composition-root resolver ->
     BaseSkill.execute_tool())."""
-    resolver, _tool_manager = _build_market_tool_resolver(PermissionContext())
+    resolver = _build_market_tool_resolver()
     resolved = resolver.resolve("market_news")
     skill = _skill_with(resolved)
     # We assert authorization succeeds and delegation reaches the real

@@ -9,10 +9,6 @@
     "passed": 7,
     "failed": 0
   },
-  "L2_forex_max_loss_golden": {
-    "passed": 6,
-    "failed": 0
-  },
   "L2_position_performance_golden": {
     "passed": 7,
     "failed": 0
@@ -38,14 +34,6 @@
     "failed": 0
   },
   "L1_failed_checks": 0,
-  "L4_recall": {
-    "passed": 1,
-    "failed": 0
-  },
-  "L4_fpr": {
-    "passed": 1,
-    "failed": 0
-  },
   "L3_abstain_synthetic": {
     "passed": 15,
     "failed": 0

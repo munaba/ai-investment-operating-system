@@ -17,7 +17,6 @@ sys.path.insert(0, str(_PROJ))
 
 from Evaluation.reference_impl import (  # noqa: E402
     ref_expectancy,
-    ref_forex_maximum_loss,
     ref_maximum_drawdown,
     ref_profit_factor,
     ref_position_performance,
@@ -56,18 +55,6 @@ PROFIT_FACTOR_CASES = [
     (1e12, 1.0),
 ]
 
-FOREX_MAX_LOSS_CASES = [
-    # (pair, entry, stop, quantity)
-    ("EUR/USD", 1.1000, 1.0950, 10000.0),
-    ("EUR/USD", 1.1000, 1.0900, 100000.0),
-    ("GBP/USD", 1.2500, 1.2460, 25000.0),
-    ("GBP/USD", 1.3000, 1.2900, 50000.0),
-    ("EUR/USD", 1.1000, 1.1050, 10000.0),
-    ("eurusd", 1.0500, 1.0450, 10000.0),
-]
-
-
-
 POSITION_PERF_CASES = [
     # list of pnls
     [],
@@ -102,12 +89,6 @@ def main() -> None:
          "expected": {"profit_factor": ref_profit_factor(gp, gl)}}
         for (gp, gl) in PROFIT_FACTOR_CASES
     ]
-    forex = [
-        {"input": {"pair": p, "entry_price": e, "stop_loss": s, "quantity": q},
-         "expected": {"max_loss": str(ref_forex_maximum_loss(p, e, s, q))}}
-        for (p, e, s, q) in FOREX_MAX_LOSS_CASES
-    ]
-
     position_perf = [
         {"input": {"pnls": p}, "expected": ref_position_performance(p)}
         for p in POSITION_PERF_CASES
@@ -117,7 +98,6 @@ def main() -> None:
         "l2_expectancy_golden.json": expectancy,
         "l2_max_drawdown_golden.json": drawdown,
         "l2_profit_factor_golden.json": profit,
-        "l2_forex_max_loss_golden.json": forex,
         "l2_position_performance_golden.json": position_perf,
     }
     for name, payload in files.items():

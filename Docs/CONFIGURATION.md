@@ -4,8 +4,8 @@ Every setting AIOS reads from the environment, with its real default.
 `Tests/test_configuration_documented.py` fails when a variable is missing here
 or when a table row names a variable the code no longer reads.
 
-You do not need most of these. A normal setup needs one AI provider and,
-if you want messages, the two Telegram keys.
+You do not need most of these. Without any setting AIOS runs with the defaults
+below. For messages it needs the two Telegram keys.
 
 ## Where settings live
 
@@ -13,8 +13,7 @@ if you want messages, the two Telegram keys.
   per line. Start from `.env.example`. Never commit `.env`.
 - A real environment variable wins over the same name in `.env`.
 - Every command is its own process and reads the settings when it starts. A
-  change works from the next command. Restart anything that is still running,
-  such as the interactive chat.
+  change works from the next command.
 - AIOS first looks for `.env` in the folder you run the command from. If there
   is none, python-dotenv searches upwards from the `Core` folder and takes the
   first `.env` it finds. So a checkout nested inside another one (for example a
@@ -37,26 +36,7 @@ if you want messages, the two Telegram keys.
   delete the line or put `#` in front of it. The tables name the exceptions.
 - **Lists**: separate items with commas. Spaces around items are ignored.
 - Most settings are read when the application starts, so one bad value stops
-  every command that needs the application, not only the related one. The
-  `US_*` and `CRYPTO_*` settings are read when an order is placed.
-
-## AI provider
-
-| Variable | Default | What it does |
-|---|---|---|
-| `ACTIVE_PROVIDER` | `gemini` | Which AI provider answers: `gemini`, `ollama` or `nine_router`, in lower case. Any other value, also an empty one, stops the application at start. |
-| `GEMINI_API_KEY` | none | Google Gemini key. Required when Gemini is active. The step that reads chart images only runs when Gemini is active. |
-| `GEMINI_MODEL` | none | Gemini model name. Required when Gemini is active. |
-| `OLLAMA_HOST` | none | Address of the Ollama server, for example `http://localhost:11434`. Required when Ollama is active. |
-| `OLLAMA_MODEL` | none | Ollama model name. Required when Ollama is active. |
-| `OLLAMA_TIMEOUT` | `300` | Seconds to wait for one Ollama answer. An invalid number stops the application even when another provider is active. |
-| `NINE_ROUTER_HOST` | `http://localhost:20128` | Address of the local 9router server. Empty means the default. |
-| `NINE_ROUTER_MODEL` | none | Model name sent to 9router. Required when 9router is active. |
-| `NINE_ROUTER_API_KEY` | none | 9router key. Leave it out if your 9router needs no key. |
-| `NINE_ROUTER_TIMEOUT` | `300` | Seconds to wait for one 9router answer. An invalid number stops the application even when another provider is active. |
-
-The start check only looks at whether a required variable exists. An empty
-`GEMINI_API_KEY=` passes that check and fails later, at the first AI call.
+  every command that needs the application, not only the related one.
 
 ## Telegram
 
@@ -91,23 +71,20 @@ These apply to every paper order. AIOS has no broker and places no real orders.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `KILL_SWITCH_ENABLED` | `false` | `true` refuses every order, buy and sell, in every market. An invalid value stops the application, so no order gets through. |
-| `MARKET_KILL_SWITCH_MARKETS` | empty | List of markets where every order is refused, buy and sell. Names: `idx`, `us`, `crypto`, `forex`. Example: `MARKET_KILL_SWITCH_MARKETS=us,crypto`. A misspelled name stops the application. |
-| `SYMBOL_KILL_SWITCH_SYMBOLS` | empty | List of symbols for which every order is refused, buy and sell. Example: `SYMBOL_KILL_SWITCH_SYMBOLS=BBCA,AAPL,BTC-USD,EUR/USD`. `BBCA.JK` also halts `BBCA`. A symbol that is in no AIOS stock list gives a warning at every start, because it may be a typo: check the spelling, only that exact name is blocked. |
+| `KILL_SWITCH_ENABLED` | `false` | `true` refuses every order, buy and sell. An invalid value stops the application, so no order gets through. |
+| `MARKET_KILL_SWITCH_MARKETS` | empty | `idx` refuses every order, like the switch above. Paper trading knows no other market, so any other name stops the application. |
+| `SYMBOL_KILL_SWITCH_SYMBOLS` | empty | List of symbols for which every order is refused, buy and sell. Example: `SYMBOL_KILL_SWITCH_SYMBOLS=BBCA,TLKM`. `BBCA.JK` also halts `BBCA`. A symbol that is not in the AIOS stock list gives a warning at every start, because it may be a typo: check the spelling, only that exact name is blocked. |
 | `RISK_MAX_ORDER_VALUE` | `100000000` | Highest value (quantity x price) of one order. An order that closes or reduces a position is always allowed. |
 | `RISK_MAX_DAILY_LOSS` | off | Refuses orders that open or enlarge a position once the account's realized loss reaches this amount. Closing or reducing stays allowed. Despite the name it does not look at one day, see below. Empty means off. `0` refuses them as soon as the account has any net realized loss. |
 | `RISK_MAX_POSITION_VALUE` | off | Refuses an order when the whole position (held plus ordered, at the order price) would be worth more than this. Closing or reducing stays allowed. Empty means off. `0` refuses every new position. |
 
-Two things to know before you rely on the limits:
+Amounts are in rupiah. The default order limit equals the starting balance of the
+paper account.
 
-- **Limits use the currency of the account, without conversion.** The same number
-  applies to the IDR account and to the USD accounts (US, crypto, forex). The
-  default of 100,000,000 equals the starting balance of the IDR account. In the
-  USD accounts, which start with 100,000, it is far too high to stop anything.
-- **`RISK_MAX_DAILY_LOSS` adds up all realized profit and loss the account ever
-  had**, over open and closed positions. It does not reset at midnight. Once the
-  limit is reached, new exposure stays blocked until realized profit brings the
-  total back up or you raise the limit.
+**`RISK_MAX_DAILY_LOSS` adds up all realized profit and loss the account ever
+had**, over open and closed positions. It does not reset at midnight. Once the
+limit is reached, new exposure stays blocked until realized profit brings the
+total back up or you raise the limit.
 
 `python main.py risk-limits set` is something else. It stores limits in the
 database for the decision journal, and its daily loss limit does count one day.
@@ -122,55 +99,10 @@ Rates are fractions of the order value: `0.0015` means 0.15%.
 | `EXECUTION_BUY_FEE_RATE` | `0.0015` | Broker fee on an IDX buy. |
 | `EXECUTION_SELL_FEE_RATE` | `0.0015` | Broker fee on an IDX sell. |
 | `EXECUTION_SELL_TAX_RATE` | `0.001` | Tax on an IDX sell. |
-| `EXECUTION_LOT_SIZE` | `100` | Shares in one IDX lot. The `scan` and `paper` commands overwrite it at start (`1` for `--market us`, the default for the other markets), so a value you set is ignored there. |
+| `EXECUTION_LOT_SIZE` | `100` | Shares in one IDX lot. |
 | `EXECUTION_SLIPPAGE_ENABLED` | `false` | Not used yet. An invalid value still stops the application. |
 | `EXECUTION_SLIPPAGE_RATE` | `0` | Not used yet. An invalid value still stops the application. |
 | `EXECUTION_BUYING_POWER_POLICY` | `cash_only` | Not used yet. Orders always check cash. |
-
-## Market selection
-
-| Variable | Default | What it does |
-|---|---|---|
-| `AIOS_MARKET` | `idx` | Active market: `idx`, `us`, `crypto` or `forex`. Leave it unset. `scan` and `paper` set it themselves from `--market`. Other commands, including the IDX scheduler, do read it. With `us`, for example, they would look up `BBCA` instead of `BBCA.JK`. |
-
-## US
-
-| Variable | Default | What it does |
-|---|---|---|
-| `US_COMMISSION_RATE` | `0` | Broker fee on a US buy or sell, as a fraction of the order value. |
-| `US_REGULATORY_FEE_RATE` | `0` | Extra fee on a US sell, as a fraction of the order value. |
-| `US_FRACTIONAL_SHARES_ENABLED` | `false` | `true` allows part shares. It does nothing alone: also set the two variables below, for example to `0.01` and `2`. |
-| `US_FRACTIONAL_MIN_QUANTITY` | `1` | Smallest number of shares in one order. |
-| `US_FRACTIONAL_QUANTITY_PRECISION` | `0` | Decimals allowed in the number of shares. `0` means whole shares only. |
-
-`paper buy` always works out a whole number of shares, so the three part-share
-settings only matter for `paper sell --quantity`.
-
-## Crypto
-
-Replace `<SYMBOL>` with the symbol in upper case and `-` changed to `_`. For
-`BTC-USD` the taker fee is `CRYPTO_BTC_USD_TAKER_FEE_RATE=0.002`. The supported
-symbols are `BTC-USD` and `ETH-USD`. The defaults are AIOS paper trading values,
-not the rules of a real exchange.
-
-| Variable | Default | What it does |
-|---|---|---|
-| `CRYPTO_EXCHANGE_AVAILABLE` | `true` | `false` refuses every crypto order, buy and sell, as if the exchange were down. |
-| `CRYPTO_<SYMBOL>_TAKER_FEE_RATE` | `0.002` | Fee on every crypto paper order, as a fraction of the order value. |
-| `CRYPTO_<SYMBOL>_MAKER_FEE_RATE` | `0.001` | No effect today: every paper order pays the taker fee. |
-| `CRYPTO_<SYMBOL>_STEP_SIZE` | BTC `0.001`, ETH `0.01` | The quantity must be a multiple of this. |
-| `CRYPTO_<SYMBOL>_QUANTITY_PRECISION` | BTC `3`, ETH `2` | Decimals allowed in the quantity. Keep it in line with the step size. |
-| `CRYPTO_<SYMBOL>_MINIMUM_NOTIONAL` | `10` | Smallest order value in USD. |
-| `CRYPTO_<SYMBOL>_PRICE_TICK` | `0.01` | The price must be a multiple of this. |
-
-`paper buy` always works out whole coins, so quantities such as `0.005` only
-occur with `paper sell --quantity`.
-
-## Forex
-
-Forex has no settings of its own. Paper forex orders have no fee and no tax, and
-the quantity must be a whole number of base currency units. The safety switches
-and risk limits above do apply.
 
 ## Scheduler and data freshness
 
@@ -215,17 +147,6 @@ the recorded ones in [SIGNAL_EVALUATION.md](SIGNAL_EVALUATION.md).
 | `RANKING_WEIGHT_FUNDAMENTAL_VALUATION_OVERVALUED` | `-2` | Points for an expensive share. |
 | `RANKING_WEIGHT_FUNDAMENTAL_QUALITY_STRONG` | `2` | Points for a strong company. |
 | `RANKING_WEIGHT_FUNDAMENTAL_QUALITY_WEAK` | `-2` | Points for a weak company. |
-
-## Approval policy
-
-This decides which tools the chat agent may run. It does not control the `paper`
-commands. Use the switches above for those.
-
-| Variable | Default | What it does |
-|---|---|---|
-| `APPROVAL_POLICY` | `always_approve` | `always_approve`, `deny_all` or `tool_blacklist`, in upper or lower case. `tool_whitelist` is a known value, but the application refuses to start with it. Any other value, also an empty one, stops the application. |
-| `APPROVAL_TOOL_BLACKLIST` | empty | Tools to refuse with `tool_blacklist`, by exact name. Example: `APPROVAL_TOOL_BLACKLIST=paper_execution,copilot`. An empty list refuses nothing. The main analysis step gets a new random name on every call, so a list cannot block it. |
-| `APPROVAL_TOOL_WHITELIST` | empty | Only read with `tool_whitelist`, so it has no use today. |
 
 ## Product mode
 

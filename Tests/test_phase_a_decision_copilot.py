@@ -165,16 +165,6 @@ def scenario_e_doctor_product_mode_section_blocked_on_unknown_mode() -> None:
     check("not_a_real_mode" in active_mode_check.detail, "detail names the offending value")
 
 
-def scenario_f_doctor_scheduler_section() -> None:
-    print("\n[Scenario F] doctor's Scheduler section is present and READY")
-    import Core.doctor as doctor
-
-    section = doctor._check_scheduler()
-    check(section.name == "Scheduler", "section is named 'Scheduler'")
-    check(section.status == doctor.READY, "Scheduler section is READY (module imports cleanly)")
-    check(len(section.checks) >= 1, "Scheduler section has at least one concrete check (no empty/silent section)")
-
-
 def scenario_g_run_doctor_regression() -> None:
     print("\n[Scenario G] run_doctor() still contains every pre-existing section (additive only)")
     import Core.doctor as doctor
@@ -193,12 +183,10 @@ def scenario_g_run_doctor_regression() -> None:
         "Data Freshness",
         "Account Reconciliation",
         "Notifications",
-        "Tool Availability",
     ]
     for name in expected_preexisting:
         check(name in names, f"pre-existing section '{name}' is still present")
     check("Product Mode" in names, "new 'Product Mode' section is present")
-    check("Scheduler" in names, "new 'Scheduler' section is present")
     check(names[0] == "Product Mode", "'Product Mode' is the first section reported")
 
 
@@ -230,7 +218,6 @@ def scenario_i_real_cli_proof() -> None:
     )
     check(result.returncode in (0, 1), f"'python main.py doctor' exits 0 or 1 (BLOCKED), got {result.returncode}")
     check("Product Mode" in result.stdout, "'Product Mode' section appears in real CLI stdout")
-    check("Scheduler" in result.stdout, "'Scheduler' section appears in real CLI stdout")
     check("decision_copilot" in result.stdout, "'decision_copilot' mode name appears in real CLI stdout")
     check("Traceback" not in result.stdout and "Traceback" not in result.stderr, "no unhandled traceback")
 
@@ -241,7 +228,6 @@ if __name__ == "__main__":
     scenario_c_unrecognized_mode_fails_closed()
     scenario_d_doctor_product_mode_section_ready()
     scenario_e_doctor_product_mode_section_blocked_on_unknown_mode()
-    scenario_f_doctor_scheduler_section()
     scenario_g_run_doctor_regression()
     scenario_h_no_live_cli_dispatch()
     scenario_i_real_cli_proof()

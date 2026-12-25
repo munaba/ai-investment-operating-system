@@ -220,7 +220,7 @@ def scenario_buy_explicit_executed_at_reaches_engine_unchanged():
     supplied = "2026-01-06T15:00:00+00:00"
 
     with redirect_stdout(io.StringIO()):
-        exit_code = main._run_paper_buy_command(app, ["BBCA", "--allocation", "0.05", "--executed-at", supplied])
+        exit_code = main._run_paper_command(app, ["buy", "BBCA", "--allocation", "0.05", "--executed-at", supplied])
 
     check(exit_code == 0, "exit code is 0")
     check(len(engine.calls) == 1, "submit_order() called exactly once")
@@ -240,7 +240,7 @@ def scenario_sell_explicit_executed_at_reaches_engine_unchanged():
     supplied = "2026-01-06T15:00:00+00:00"
 
     with redirect_stdout(io.StringIO()):
-        exit_code = main._run_paper_sell_command(app, ["BBCA", "--quantity", "100", "--executed-at", supplied])
+        exit_code = main._run_paper_command(app, ["sell", "BBCA", "--quantity", "100", "--executed-at", supplied])
 
     check(exit_code == 0, "exit code is 0")
     check(len(engine.calls) == 1, "submit_order() called exactly once")
@@ -258,7 +258,7 @@ def scenario_buy_omitted_executed_at_uses_current_utc_time():
     before = datetime.now(timezone.utc)
 
     with redirect_stdout(io.StringIO()):
-        exit_code = main._run_paper_buy_command(app, ["BBCA", "--allocation", "0.05"])
+        exit_code = main._run_paper_command(app, ["buy", "BBCA", "--allocation", "0.05"])
 
     after = datetime.now(timezone.utc)
     check(exit_code == 0, "exit code is 0")
@@ -287,7 +287,7 @@ def scenario_sell_omitted_executed_at_uses_current_utc_time():
     before = datetime.now(timezone.utc)
 
     with redirect_stdout(io.StringIO()):
-        exit_code = main._run_paper_sell_command(app, ["BBCA", "--quantity", "100"])
+        exit_code = main._run_paper_command(app, ["sell", "BBCA", "--quantity", "100"])
 
     after = datetime.now(timezone.utc)
     check(exit_code == 0, "exit code is 0")
@@ -309,7 +309,7 @@ def scenario_buy_invalid_executed_at_rejected_cleanly():
 
     buf = io.StringIO()
     with redirect_stdout(buf):
-        exit_code = main._run_paper_buy_command(app, ["BBCA", "--allocation", "0.05", "--executed-at", "not-a-timestamp"])
+        exit_code = main._run_paper_command(app, ["buy", "BBCA", "--allocation", "0.05", "--executed-at", "not-a-timestamp"])
     output = buf.getvalue()
 
     check(exit_code == 1, "exit code is 1 for a malformed --executed-at value")
@@ -330,7 +330,7 @@ def scenario_sell_invalid_executed_at_rejected_cleanly():
 
     buf = io.StringIO()
     with redirect_stdout(buf):
-        exit_code = main._run_paper_sell_command(app, ["BBCA", "--quantity", "100", "--executed-at", "2026-13-99T99:99:99"])
+        exit_code = main._run_paper_command(app, ["sell", "BBCA", "--quantity", "100", "--executed-at", "2026-13-99T99:99:99"])
     output = buf.getvalue()
 
     check(exit_code == 1, "exit code is 1 for a malformed --executed-at value")

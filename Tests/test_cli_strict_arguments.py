@@ -21,9 +21,9 @@ class _MustNotRun:
 @pytest.mark.parametrize("command, argv", [
     (main._run_scheduler_command, ["idx-tick", "--dry-run"]),
     (main._run_scheduler_command, ["status", "--dtae", "2026-12-22"]),
-    (main._run_scan_command, ["--market", "idx", "--quick"]),
-    (main._run_paper_buy_command, ["BBCA", "--allocation", "0.1", "--stoploss", "900"]),
-    (main._run_paper_sell_command, ["BBCA", "--quantity", "100", "--stop-loss"]),
+    (main._run_scan_command, ["--quick"]),
+    (main._run_paper_command, ["buy", "BBCA", "--allocation", "0.1", "--stoploss", "900"]),
+    (main._run_paper_command, ["sell", "BBCA", "--quantity", "100", "--stop-loss"]),
     (lambda app, argv: main._run_journal_decision_command(app, "TAKE", argv), ["1", "--notes", "x"]),
     (main._run_journal_close_command, ["1", "--outcome", "CLOSED_LOSS", "--exit_price", "900"]),
 ])
@@ -40,50 +40,21 @@ def _cli(db: Path, *args: str, stdin: str = "") -> subprocess.CompletedProcess:
                           text=True, encoding="utf-8", timeout=60)
 
 
-def test_unknown_command_is_refused_instead_of_opening_the_chat(tmp_path) -> None:
-    result = _cli(tmp_path / "x.db", "bakcup", stdin="hello\n")
+def test_unknown_command_is_refused(tmp_path) -> None:
+    result = _cli(tmp_path / "x.db", "bakcup")
     assert result.returncode == 2 and "Unknown command: 'bakcup'" in result.stdout
 
 
-def test_init_crypto_exists(tmp_path) -> None:
-    db = tmp_path / "live.db"
-    assert _cli(db, "init").returncode == 0
-    assert "INIT-CRYPTO SUCCESS" in _cli(db, "init-crypto").stdout
-
-
-class _FakeApp:
-    agent_name = provider_name = "fake"
-
-    def __init__(self) -> None:
-        self.agent, self.resets = self, 0
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc_info) -> None:
-        pass
-
-    def chat(self, text):
-        raise RuntimeError("provider down")
-
-    def reset(self) -> None:
-        self.resets += 1
-
-
-def test_interactive_session_survives_bad_input(monkeypatch, capsys) -> None:
-    app = _FakeApp()
-    lines = iter(["auto ", "auto BBCA x", "hello"])
-
-    def fake_input(prompt):
-        try:
-            return next(lines)
-        except StopIteration:
-            raise EOFError from None
-
-    monkeypatch.setattr("builtins.input", fake_input)
-    monkeypatch.setattr(main, "build_application", lambda: app)
-    monkeypatch.setattr(main, "validate_runtime_environment", lambda: None)
-    main.main()
+def test_no_command_lists_the_commands_and_builds_nothing(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(main, "build_application", lambda: pytest.fail("must not build"))
+    assert main.main([]) == 2
     out = capsys.readouterr().out
-    assert out.count("Usage: auto TICKER") == 2
-    assert "Error: provider down" in out and app.resets == 1
+    assert "Usage" in out and " v2 " in out and " backup " in out
+
+
+def test_other_markets_are_gone_from_the_command_line(capsys) -> None:
+    """US, forex and crypto paper trading was removed; the flag must not be skipped silently."""
+    assert not {"init-us", "init-forex", "init-crypto"} & {*main._COMMANDS, *main._STANDALONE_COMMANDS}
+    order = ["buy", "BTC-USD", "--allocation", "0.1", "--market", "crypto"]
+    assert main._run_paper_command(_MustNotRun(), order) == 1
+    assert "Usage" in capsys.readouterr().out

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 A read-only diagnostic command. It answers "is AIOS ready to run?" by
 inspecting the *actual* environment (Python runtime, installed
-packages, database file/migration state, the active provider's
-configuration, Telegram configuration, and the market-data provider)
+packages, database file/migration state, Telegram configuration, and
+the market-data provider)
 and classifying every check into exactly one of three buckets:
 
     READY             -- available / usable for what is being checked.
@@ -13,24 +13,14 @@ and classifying every check into exactly one of three buckets:
     BLOCKED            -- unavailable/misconfigured in a way that
                           prevents the relevant command from working.
 
-Hard boundaries (Activation 1.2 scope, see
-``Docs/ACTIVATION 1/...`` prompt, sections 10-11):
+Hard boundaries:
 
   * Never creates the database file.
   * Never runs, repairs, or reverses a migration.
   * Never sends a Telegram message.
-  * Never performs a paid/model-generation provider call (e.g. Gemini's
-    ``count_tokens``/``generate_content``) -- only local, free checks
-    (package import, credential presence, client construction with no
-    network I/O, or a short-timeout local network probe such as
-    Ollama's ``/api/tags``).
   * Never mutates ``Core.config.config`` / process env / any registry.
 
-Reuse, not reinvention: which env vars are required for which active
-provider comes straight from
-``Core.startup_validation._REQUIRED_ENV_VARS_BY_PROVIDER_KIND`` (the
-existing, previously-single-purpose lookup) -- this module does not
-redeclare that list. The database path/pragma contract comes from
+Reuse, not reinvention. The database path/pragma contract comes from
 ``Database.database_config.DatabaseConfig.from_env()``. The migration
 ledger contract (``schema_migrations`` table + version numbers) comes
 from ``Database.schema``/``Database.migrations_*``, unchanged.
@@ -45,7 +35,6 @@ from typing import Callable, List, Sequence
 
 from Core.config import config
 from Core.product_mode import resolve_product_mode
-from Core.startup_validation import _REQUIRED_ENV_VARS_BY_PROVIDER_KIND, _DEFAULT_PROVIDER_KIND
 from Database.database_config import DatabaseConfig
 from Database.migration_registry import expected_migrations as _expected_migrations
 
@@ -154,29 +143,15 @@ def _check_python_version() -> Section:
 # 4.2 Required dependency
 # ---------------------------------------------------------------------------
 
-#: (import name, display label) for packages required unconditionally
-#: to import Core.composition_root / start main.py. Source: Docs
-#: /ACTIVATION 1/requirements.txt (Activation 1.1's audited manifest) --
-#: this is exactly that file's two entries, not a re-derived guess.
+#: (import name, display label) of the packages AIOS cannot start without.
 _CORE_REQUIRED_PACKAGES: Sequence[tuple[str, str]] = (
     ("dotenv", "python-dotenv"),
     ("pandas", "pandas"),
 )
 
-#: (import name, display label) per active-provider-kind -- only the
-#: kind actually selected via ACTIVE_PROVIDER is treated as required;
-#: the other is optional. Source: Docs/ACTIVATION 1/requirements-gemini.txt
-#: and requirements-ollama.txt.
-_PROVIDER_PACKAGES = {
-    "gemini": ("google.genai", "google-genai"),
-    "ollama": ("requests", "requests"),
-}
 
-#: (import name, display label) for feature-optional packages that are
-#: never required to import/start the app. Source: Docs/ACTIVATION 1
-#: /requirements-optional.txt.
+#: (import name, display label) of the packages single features need.
 _OPTIONAL_FEATURE_PACKAGES: Sequence[tuple[str, str]] = (
-    ("plotly", "plotly"),
     ("numpy", "numpy"),
     ("yfinance", "yfinance"),
 )
@@ -195,13 +170,6 @@ def _is_importable(module_name: str) -> bool:
         return False
 
 
-def _active_provider_kind() -> str:
-    """Same resolution ``Core.startup_validation.validate_runtime_environment``
-    and ``Core.composition_root.build_application`` already use:
-    ``ACTIVE_PROVIDER``, defaulting to ``"gemini"``."""
-    return config.get("ACTIVE_PROVIDER", _DEFAULT_PROVIDER_KIND)
-
-
 def _check_dependencies() -> Section:
     checks: List[CheckResult] = []
 
@@ -213,26 +181,10 @@ def _check_dependencies() -> Section:
                 status=READY if present else BLOCKED,
                 detail="importable" if present else (
                     "not installed -- required by core startup "
-                    "(Docs/ACTIVATION 1/requirements.txt)"
+                    "(requirements.txt)"
                 ),
             )
         )
-
-    active_kind = _active_provider_kind()
-    for kind, (import_name, label) in _PROVIDER_PACKAGES.items():
-        present = _is_importable(import_name)
-        is_active = kind == active_kind
-        if present:
-            status, detail = READY, "importable"
-        elif is_active:
-            status, detail = BLOCKED, (
-                f"not installed -- required because ACTIVE_PROVIDER='{active_kind}'"
-            )
-        else:
-            status, detail = OPTIONAL_MISSING, (
-                f"not installed -- only needed if ACTIVE_PROVIDER='{kind}'"
-            )
-        checks.append(CheckResult(label=f"{label} ({kind} provider)", status=status, detail=detail))
 
     for import_name, label in _OPTIONAL_FEATURE_PACKAGES:
         present = _is_importable(import_name)
@@ -381,117 +333,6 @@ def _check_database_and_migrations(db_config: DatabaseConfig) -> tuple[Section, 
         )
 
     return database_section, Section(name="Migrations", checks=migration_checks)
-
-
-# ---------------------------------------------------------------------------
-# 4.5 Provider availability
-# ---------------------------------------------------------------------------
-
-def _check_provider() -> Section:
-    active_kind = _active_provider_kind()
-    checks: List[CheckResult] = []
-
-    required_vars = _REQUIRED_ENV_VARS_BY_PROVIDER_KIND.get(active_kind)
-    if required_vars is None:
-        checks.append(
-            CheckResult(
-                label="Active provider",
-                status=BLOCKED,
-                detail=(
-                    f"ACTIVE_PROVIDER='{active_kind}' is not a recognized "
-                    f"provider kind (known: {sorted(_REQUIRED_ENV_VARS_BY_PROVIDER_KIND)})"
-                ),
-            )
-        )
-        return Section(name=f"Active Provider ({active_kind})", checks=checks)
-
-    import_name, package_label = _PROVIDER_PACKAGES[active_kind]
-    dependency_ok = _is_importable(import_name)
-    checks.append(
-        CheckResult(
-            label="Dependency installed",
-            status=READY if dependency_ok else BLOCKED,
-            detail=f"{package_label} {'importable' if dependency_ok else 'NOT installed'}",
-        )
-    )
-
-    missing_vars = [v for v in required_vars if config.get(v) is None]
-    credential_ok = not missing_vars
-    checks.append(
-        CheckResult(
-            label="Credential/config present",
-            status=READY if credential_ok else BLOCKED,
-            detail=(
-                "all required variables set"
-                if credential_ok
-                else f"missing: {', '.join(missing_vars)}"
-            ),
-        )
-    )
-
-    if not dependency_ok or not credential_ok:
-        checks.append(
-            CheckResult(
-                label="Provider reachable",
-                status=BLOCKED,
-                detail="skipped -- dependency/credential prerequisite failed above",
-            )
-        )
-        return Section(name=f"Active Provider ({active_kind})", checks=checks)
-
-    if active_kind == "gemini":
-        # GeminiProvider.health_check() calls the real count_tokens API --
-        # a billed request. Section 11 forbids that here. connect() only
-        # constructs genai.Client(api_key=...) locally (no network I/O),
-        # so it is used as the safe upper bound for "can this even be
-        # constructed" without ever making a call.
-        try:
-            from Providers.gemini import GeminiProvider
-
-            provider = GeminiProvider()
-            provider.connect()
-            checks.append(
-                CheckResult(
-                    label="Provider reachable",
-                    status=READY,
-                    detail=(
-                        "Gemini client constructed successfully. Actual "
-                        "reachability is NOT verified here -- Gemini's only "
-                        "connectivity check (count_tokens) is a billed API "
-                        "call and doctor never makes one."
-                    ),
-                )
-            )
-        except Exception as exc:  # noqa: BLE001
-            checks.append(
-                CheckResult(label="Provider reachable", status=BLOCKED, detail=str(exc))
-            )
-    elif active_kind == "ollama":
-        # OllamaProvider.health_check() is a local, free GET /api/tags --
-        # built with a short, doctor-specific timeout so an unreachable
-        # host cannot hang this command (Section 11).
-        try:
-            from Providers.ollama import OllamaProvider
-
-            provider = OllamaProvider(timeout=3.0)
-            reachable = provider.health_check()
-            checks.append(
-                CheckResult(
-                    label="Provider reachable",
-                    status=READY if reachable else BLOCKED,
-                    detail=(
-                        "GET /api/tags responded"
-                        if reachable
-                        else "Ollama host did not respond within 3s (network/host unavailable)"
-                    ),
-                )
-            )
-        except Exception as exc:  # noqa: BLE001
-            checks.append(
-                CheckResult(label="Provider reachable", status=BLOCKED, detail=str(exc))
-            )
-
-    return Section(name=f"Active Provider ({active_kind})", checks=checks)
 
 
 # ---------------------------------------------------------------------------
@@ -835,43 +676,6 @@ def _check_product_mode() -> Section:
 
 
 # ---------------------------------------------------------------------------
-# Phase A -- Scheduler state
-# ---------------------------------------------------------------------------
-
-def _check_scheduler() -> Section:
-    """Report the scheduler's structural state.
-
-    ``Orchestration.autonomous_scheduler.AutonomousScheduler`` is a
-    synchronous, in-process FIFO queue -- no threading, no asyncio, no
-    cron, no daemon, and no persistence of any kind (its own docstring
-    is explicit: the queue lives only in the instance's process memory
-    and is lost when the instance is garbage collected). There is
-    therefore no on-disk/DB scheduler state for doctor to inspect or
-    that could be "stale" -- this check instead confirms the module
-    imports cleanly (i.e. ``python main.py scheduler tick`` would be
-    able to construct it) and reports its actual persistence model so
-    that absence of on-disk state is never mistaken for a problem.
-    """
-    try:
-        from Orchestration.autonomous_scheduler import AutonomousScheduler  # noqa: F401
-
-        check = CheckResult(
-            label="Scheduler module",
-            status=READY,
-            detail=(
-                "Orchestration.autonomous_scheduler.AutonomousScheduler "
-                "importable. In-process/synchronous only -- no background "
-                "daemon, no cron, no persisted job queue by design, so "
-                "there is no on-disk scheduler state to report as stale."
-            ),
-        )
-    except Exception as exc:  # noqa: BLE001
-        check = CheckResult(label="Scheduler module", status=BLOCKED, detail=str(exc))
-
-    return Section(name="Scheduler", checks=[check])
-
-
-# ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
 
@@ -879,11 +683,7 @@ def run_doctor() -> DoctorReport:
     """Run every Activation 1.2 diagnostic check and return the report.
 
     Read-only: builds no ``ApplicationGraph``, opens no write
-    connection, sends nothing, and never calls
-    ``Core.startup_validation.validate_runtime_environment()`` /
-    ``Core.composition_root.build_application()`` (those enforce
-    "must succeed to run" -- exactly the opposite of doctor's job,
-    which is to explain *why* they would or would not succeed).
+    connection and sends nothing.
     """
     sections: List[Section] = [_check_product_mode(), _check_python_version(), _check_dependencies()]
 
@@ -892,11 +692,9 @@ def run_doctor() -> DoctorReport:
     sections.append(database_section)
     sections.append(migrations_section)
 
-    sections.append(_check_provider())
     sections.append(_check_telegram())
     sections.append(_check_telegram_inbound_control_plane(db_config))
     sections.append(_check_data_provider())
-    sections.append(_check_scheduler())
 
     # Activation 12: additive, read-only self-diagnostic sections.
     from Core.self_diagnostic import run_self_diagnostic

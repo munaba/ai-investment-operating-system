@@ -1,9 +1,9 @@
 """Standalone regression checks for the Sprint 5 STEP 7 manual scan
-command (``main.py``'s ``scan`` REPL command).
+command (``main.py``'s ``scan`` command).
 
 Covers (LOCKED DECISION):
 
-* ``_run_manual_scan(app)`` calls ``app.manual_scan_service.run_scan()``
+* ``_run_scan_command(app, [])`` calls ``app.manual_scan_service.run_scan()``
   exactly once -- never ``WatchlistScanner``/``RankingEngine``/
   ``RecommendationService``/``ReportService``/``SnapshotRepository``
   directly (LOCKED DECISION 1);
@@ -16,29 +16,23 @@ Covers (LOCKED DECISION):
 * many recommendations are all printed, with correct BUY/WAIT/SELL
   counts (LOCKED DECISION 4);
 * an exception raised by ``ManualScanService.run_scan()`` propagates
-  unchanged out of ``_run_manual_scan()`` -- no wrapper, no custom
+  unchanged out of ``_run_scan_command()`` -- no wrapper, no custom
   error type (LOCKED DECISION 7);
-* ``main()``'s REPL loop calls ``build_application()`` exactly once
-  and dispatches a typed ``"scan"`` command to ``_run_manual_scan()``,
-  reusing the one already-built ``app`` -- the same dispatch
-  mechanism already used by the existing ``"auto "`` command (LOCKED
-  DECISION 2, "Gunakan mekanisme command existing project").
 
 Run directly with ``python Tests/test_manual_scan_command.py`` -- no
 external test framework required, matching
-``test_manual_scan_service.py``. Uses only the stdlib
-``unittest.mock`` for patching ``input()``/``build_application()``/
-``validate_runtime_environment()`` at the ``main()`` boundary.
+``test_manual_scan_service.py``.
 """
 
 from __future__ import annotations
+
+from types import SimpleNamespace
 
 import io
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
-from typing import Any, Dict, List
-from unittest.mock import patch
+from typing import List
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
@@ -92,20 +86,12 @@ class FakeManualScanService:
 
 class FakeApp:
     """Stands in for ``Core.composition_root.ApplicationGraph`` -- only
-    the one attribute ``_run_manual_scan``/``main()`` actually read.
+    the one attribute ``_run_scan_command`` reads.
     """
 
     def __init__(self, manual_scan_service: FakeManualScanService) -> None:
         self.manual_scan_service = manual_scan_service
-        self.agent_name = "fake-agent"
-        self.provider_name = "fake-provider"
-
-    # main() now uses ``with build_application() as app:``.
-    def __enter__(self) -> "FakeApp":
-        return self
-
-    def __exit__(self, *exc_info) -> None:
-        return None
+        self.snapshot_repository = SimpleNamespace(list_by_scan_time=lambda scan_time: [])
 
 
 def _report(recommendations: List[Recommendation], generated_at: str = "irrelevant") -> Report:
@@ -121,7 +107,7 @@ class BoomError(Exception):
 
 
 # ---------------------------------------------------------------------------
-# Scenarios -- _run_manual_scan() directly
+# Scenarios -- _run_scan_command() directly
 # ---------------------------------------------------------------------------
 
 
@@ -131,7 +117,7 @@ def scenario_manual_scan_service_called_exactly_once():
     app = FakeApp(service)
 
     with redirect_stdout(io.StringIO()):
-        main._run_manual_scan(app)
+        main._run_scan_command(app, [])
 
     check(len(service.calls) == 1, "run_scan() was called exactly once")
 
@@ -142,7 +128,7 @@ def scenario_generated_at_created_in_command_layer_and_passed_through():
     app = FakeApp(service)
 
     with redirect_stdout(io.StringIO()):
-        main._run_manual_scan(app)
+        main._run_scan_command(app, [])
 
     check(len(service.calls) == 1, "exactly one generated_at value was recorded")
     generated_at = service.calls[0]
@@ -165,7 +151,7 @@ def scenario_report_is_displayed():
 
     buf = io.StringIO()
     with redirect_stdout(buf):
-        main._run_manual_scan(app)
+        main._run_scan_command(app, [])
     output = buf.getvalue()
 
     check("Manual Scan Completed" in output, "output announces scan completion")
@@ -184,7 +170,7 @@ def scenario_empty_watchlist_prints_no_symbols_found():
     raised = False
     try:
         with redirect_stdout(buf):
-            main._run_manual_scan(app)
+            main._run_scan_command(app, [])
     except Exception:  # noqa: BLE001
         raised = True
     output = buf.getvalue()
@@ -207,7 +193,7 @@ def scenario_many_recommendations_all_displayed():
 
     buf = io.StringIO()
     with redirect_stdout(buf):
-        main._run_manual_scan(app)
+        main._run_scan_command(app, [])
     output = buf.getvalue()
 
     check("Total Symbols : 4" in output, "output reports total_symbols == 4")
@@ -227,51 +213,17 @@ def scenario_exception_propagates_unchanged():
     raised_exc = None
     try:
         with redirect_stdout(io.StringIO()):
-            main._run_manual_scan(app)
+            main._run_scan_command(app, [])
     except Exception as exc:  # noqa: BLE001
         raised_exc = exc
 
-    check(raised_exc is boom, "the exact same exception instance propagates out of _run_manual_scan()")
+    check(raised_exc is boom, "the exact same exception instance propagates out of _run_scan_command()")
     check(type(raised_exc) is BoomError, "the exception type is not wrapped or replaced")
 
 
 # ---------------------------------------------------------------------------
 # Scenario -- main()'s REPL dispatch
 # ---------------------------------------------------------------------------
-
-
-def scenario_main_builds_application_once_and_dispatches_scan():
-    print("\n[Scenario 7] main() calls build_application() once and dispatches 'scan' to _run_manual_scan()")
-    service = FakeManualScanService(report=_report([]))
-    fake_app = FakeApp(service)
-
-    inputs = iter(["scan"])
-
-    def fake_input(prompt: str = "") -> str:
-        try:
-            return next(inputs)
-        except StopIteration:
-            raise EOFError()
-
-    with patch.object(main, "validate_runtime_environment") as mock_validate, patch.object(
-        main, "build_application", return_value=fake_app
-    ) as mock_build, patch("builtins.input", side_effect=fake_input):
-        with redirect_stdout(io.StringIO()):
-            main.main()
-
-    # Activation 1.5 LOCKED DECISION OVERRIDE (supersedes this scenario's
-    # original "still calls validate_runtime_environment() once"
-    # assertion): validation now happens at the command boundary, not at
-    # application startup. "scan" has no provider dependency (see this
-    # module's FakeApp/ManualScanService collaborators -- no provider
-    # anywhere in that chain), so a scan-only REPL session must call
-    # validate_runtime_environment() zero times.
-    check(
-        mock_validate.call_count == 0,
-        "main() does NOT call validate_runtime_environment() for a scan-only session (Activation 1.5)",
-    )
-    check(mock_build.call_count == 1, "main() calls build_application() exactly once")
-    check(len(service.calls) == 1, "typing 'scan' dispatches to manual_scan_service.run_scan() exactly once")
 
 
 def main_test() -> int:
@@ -281,7 +233,6 @@ def main_test() -> int:
     scenario_empty_watchlist_prints_no_symbols_found()
     scenario_many_recommendations_all_displayed()
     scenario_exception_propagates_unchanged()
-    scenario_main_builds_application_once_and_dispatches_scan()
 
     print("\n" + "=" * 60)
     print(f"SPRINT 5 STEP 7 TEST RESULTS: {_PASS} PASS / {_FAIL} FAIL (total {_PASS + _FAIL})")

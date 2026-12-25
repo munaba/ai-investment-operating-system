@@ -70,7 +70,6 @@ Run directly:
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 import traceback
 from pathlib import Path
@@ -79,7 +78,6 @@ from typing import Any, Dict, List, Optional
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import Core.composition_root as composition_root_mod  # noqa: E402
 from Business.notification_event import NotificationEvent, NotificationEventType  # noqa: E402
 from Business.telegram_notification_channel import TelegramNotificationChannel  # noqa: E402
 from Core.composition_root import _notification_service_context_factory  # noqa: E402
@@ -263,8 +261,7 @@ def scenario_different_env_values_produce_different_results() -> None:
 def scenario_no_hardcoded_credential_literal_in_source() -> None:
     source = (ROOT / "Core" / "composition_root.py").read_text(encoding="utf-8")
     check(
-        "config.get_str(_TELEGRAM_BOT_TOKEN_ENV)" in source
-        or "config.get_str(\"TELEGRAM_BOT_TOKEN\")" in source,
+        '(MetadataKeys.TELEGRAM_BOT_TOKEN, "TELEGRAM_BOT_TOKEN")' in source and "config.get_str(variable)" in source,
         "S5: composition_root.py reads the bot token via Core.config, "
         "not a literal value",
     )
@@ -425,30 +422,6 @@ def scenario_caller_supplied_credentials_not_overwritten() -> None:
 # ---------------------------------------------------------------------------
 # S12 -- regression: existing notification suites still pass
 # ---------------------------------------------------------------------------
-def scenario_existing_notification_suites_still_pass() -> None:
-    suite_files = [
-        "test_notification_event.py",
-        "test_notification_dispatcher.py",
-        "test_notification_manager.py",
-        "test_telegram_notification_channel.py",
-        "test_stage_sprint7_step7_notification_wiring.py",
-    ]
-    for suite_file in suite_files:
-        suite_path = ROOT / "Tests" / suite_file
-        check(suite_path.is_file(), f"{suite_file} still exists")
-        result = subprocess.run(
-            [sys.executable, str(suite_path)],
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-        )
-        check(
-            result.returncode == 0,
-            f"S12: {suite_file} still exits 0 (regression) "
-            f"[stderr tail: {result.stderr[-400:] if result.returncode != 0 else ''}]",
-        )
-
-
 def main() -> int:
     scenarios = [
         scenario_env_credential_reaches_context,
@@ -462,7 +435,6 @@ def main() -> int:
         scenario_both_present_reaches_notification_service_send,
         scenario_factory_does_not_mutate_caller_dict,
         scenario_caller_supplied_credentials_not_overwritten,
-        scenario_existing_notification_suites_still_pass,
     ]
 
     for scenario in scenarios:
