@@ -11,10 +11,9 @@ the AI and forex parts of AIOS. The baseline text below is history.
 | Layer | Komponen | Metrik | Target | Cara Ukur |
 |-------|----------|--------|--------|-----------|
 | **L1 Data** | `Services/stock_service.py`, `news_service.py`, `Repository/external/*`, `Business/idx_market_calendar.py` | 99.9% record lolos validasi skema/rentang, 0 duplikat, 0 gap tak terdeteksi | 99.9% | Validasi DB constraints, gap detection, duplicate scan |
-| **L2 Engine** | `Business/*_engine.py`, `Business/*_policy.py` (62 files) | 100% cocok dengan hitungan referensi independen (toleransi numerik eksplisit) | 100% | Property-based test dengan 1000 input acak vs referensi independen |
-| **L3 Signals** | `Orchestration/decision_copilot.py`, `Business/ranking_engine.py`, `crypto_signal_engine.py` | Kalibrasi: Brier score, ECE <= 0.05, reliability diagram vs baseline naif | ECE <= 0.05 | Walk-forward evaluation (DATA TIDAK CUKUP: 80 snapshots, 0 trades) |
-| **L4 LLM** | `Providers/gemini.py`, `nine_router.py`, `Services/copilot_explanation_llm_narrator.py` | >= 99% klaim numerik/faktual dalam output cocok dengan data sumber (groundedness), 0 angka tanpa sumber | >= 99% | Extract angka dari output, cocokkan ke data sumber (BLOCKED: no output archive) |
-| **L5 Orchestration** | `Orchestration/idx_daily_scheduler.py`, `autonomous_scheduler.py` | 99%+ job selesai sesuai jadwal, idempoten, aman diulang | 99%+ | Audit `scheduler_job_runs` table, log event counts |
+| **L2 Engine** | `Business/*_engine.py`, `Business/*_policy.py` | 100% cocok dengan hitungan referensi independen (toleransi numerik eksplisit) | 100% | Property-based test dengan 1000 input acak vs referensi independen |
+| **L3 Signals** | `Business/ranking_engine.py`, `Evaluation/abstain_policy.py` | Kalibrasi: Brier score, ECE <= 0.05, reliability diagram vs baseline naif | ECE <= 0.05 | Walk-forward evaluation (DATA TIDAK CUKUP: 80 snapshots, 0 trades) |
+| **L5 Orchestration** | `Orchestration/idx_daily_scheduler.py` | 99%+ job selesai sesuai jadwal, idempoten, aman diulang | 99%+ | Audit `scheduler_job_runs` table, log event counts |
 
 ## Baseline (TAHAP 2 — ukur dulu, jangan ubah kode)
 
