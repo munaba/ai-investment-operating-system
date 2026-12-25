@@ -8,7 +8,7 @@ import shutil
 import sys
 import tempfile
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -17,11 +17,6 @@ if TYPE_CHECKING:
 
 from Business.factor_model import IDX
 from Business.forex_pip_policy import SUPPORTED_PIP_VALUE_PAIRS, _normalize_pair
-from Business.idx_market_calendar import (
-    POST_CLOSE_END,
-    PRE_MARKET_OPEN,
-    load_idx_market_calendar,
-)
 from Business.notification_event import NotificationEvent
 from Business.report_service import Report
 from Business.us_market_policy import is_valid_us_symbol
@@ -1965,25 +1960,6 @@ def _run_scheduler_tick_command(app, argv: list[str]) -> int:
     return 0
 
 
-def _print_idx_tick_result(result) -> None:
-    """Print one ``Orchestration.idx_daily_scheduler.TickResult`` --
-    shared by ``scheduler idx-tick`` and ``scheduler simulate-day``
-    (one tick's worth of output, never aggregated/reinterpreted here).
-    """
-    print(
-        f"IDX SCHEDULER TICK  now={result.now}  trading_date={result.trading_date}  "
-        f"session={result.session}"
-    )
-    if not result.jobs:
-        print("  (no job considered this tick -- non-trading day, or no gate reached)")
-        return
-    for job in result.jobs:
-        line = f"  - {job.job_type}: attempted={job.attempted} outcome={job.outcome}"
-        if job.detail:
-            line += f" detail={job.detail}"
-        print(line)
-
-
 def _print_scheduler_status_snapshot(snapshot) -> None:
     """Print one ``Services.health_audit_service.HealthSnapshot`` --
     verbatim field dump, no recomputation (mirrors that service's own
@@ -2016,17 +1992,9 @@ def _print_scheduler_status_snapshot(snapshot) -> None:
 
 
 def _run_scheduler_idx_tick_command(app, argv: list[str]) -> int:
-    """``python main.py scheduler idx-tick [--now ISO8601]`` (Phase
-    D.1 CLI wiring).
-
-    Calls ``app.idx_daily_scheduler.tick()`` -- the one, already-built
-    Phase D ``IDXDailyScheduler`` singleton this graph exposes -- with
-    the caller-supplied moment, exactly mirroring that method's own
-    "now is caller-supplied, never generated internally" contract.
-    ``--now`` omitted defaults to the real current UTC time (this is a
-    manual one-shot CLI trigger, not a restart-safety concern -- the
-    scheduler's own idempotency/backoff state is what makes repeated
-    invocations safe, not anything this command does).
+    """``python main.py scheduler idx-tick [--now ISO8601]``: say whether
+    today is an IDX trading day and alert once when the calendar has no
+    holidays for the year. ``ops/hermes/aios_idx_tick.py`` reads this line.
     """
     options = _strict_options(argv, "--now")
     if options is None:
@@ -2045,60 +2013,9 @@ def _run_scheduler_idx_tick_command(app, argv: list[str]) -> int:
         now = datetime.now(timezone.utc)
 
     result = app.idx_daily_scheduler.tick(now)
-    _print_idx_tick_result(result)
-    return 0
-
-
-def _run_scheduler_simulate_day_command(app, argv: list[str]) -> int:
-    """``python main.py scheduler simulate-day [--date YYYY-MM-DD]
-    [--interval-minutes N]`` (Phase D.1 CLI wiring).
-
-    Drives ``app.idx_daily_scheduler.tick()`` repeatedly, once per
-    ``interval_minutes`` step, from the IDX pre-market open through
-    the post-close window on ``--date`` (IDX-local/Asia-Jakarta,
-    via the same ``PRE_MARKET_OPEN``/``POST_CLOSE_END`` boundaries
-    ``Business.idx_market_calendar`` already defines). A dry run: the
-    dispatch below builds ``app`` on a throwaway copy of the database,
-    and notifications are printed instead of sent.
-    Every simulated moment is still a real, explicit caller-supplied
-    ``now`` passed straight to ``tick()`` -- no internal clock, no new
-    scheduling logic; this command only generates the sequence of
-    ``now`` values an operator would otherwise have to pass to
-    ``idx-tick`` one at a time.
-    """
-    options = _strict_options(argv, "--date", "--interval-minutes")
-    interval_raw = (options or {}).get("--interval-minutes", "5")
-    if options is None or not interval_raw.isdigit() or int(interval_raw) == 0:
-        print("Usage: python main.py scheduler simulate-day [--date YYYY-MM-DD] [--interval-minutes N] (N must be > 0)")
-        return 1
-    date_raw = options.get("--date")
-    interval_minutes = int(interval_raw)
-
-    calendar = load_idx_market_calendar()
-    if date_raw is not None:
-        try:
-            target_date = date.fromisoformat(date_raw)
-        except ValueError:
-            print(f"Invalid --date value {date_raw!r}: expected YYYY-MM-DD")
-            return 1
-    else:
-        target_date = calendar.local_date(datetime.now(timezone.utc))
-
-    local_tz = calendar.timezone()
-    moment = datetime.combine(target_date, PRE_MARKET_OPEN, tzinfo=local_tz)
-    end_moment = datetime.combine(target_date, POST_CLOSE_END, tzinfo=local_tz)
-    step = timedelta(minutes=interval_minutes)
-
-    tick_count = 0
-    while moment <= end_moment:
-        result = app.idx_daily_scheduler.tick(moment.astimezone(timezone.utc))
-        _print_idx_tick_result(result)
-        tick_count += 1
-        moment += step
-
     print(
-        f"scheduler simulate-day: {tick_count} tick(s) simulated for {target_date.isoformat()} "
-        "on a throwaway database copy; nothing was sent"
+        f"IDX SCHEDULER TICK  now={result.now}  trading_date={result.trading_date}  "
+        f"session={result.session}  trading_day={result.trading_day}"
     )
     return 0
 
@@ -2132,27 +2049,22 @@ def _run_scheduler_command(app, argv: list[str]) -> int:
     """``python main.py scheduler <subcommand>`` (Activation 12
     Scheduler atomic step 1, extended by Phase D.1 CLI wiring).
 
-    ``tick`` remains exactly as it was (Activation 12 Scheduler,
-    unmodified). Phase D.1 adds three new, read-mostly subcommands
-    that drive/inspect the separate Phase D ``IDXDailyScheduler``
-    (``app.idx_daily_scheduler``) instead: ``idx-tick``,
-    ``simulate-day``, and ``status``.
+    ``tick`` runs the Activation 12 read-only jobs once, by hand;
+    ``idx-tick`` and ``status`` belong to the scheduled IDX task.
     """
     if not argv:
-        print("Usage: python main.py scheduler tick|idx-tick|simulate-day|status")
+        print("Usage: python main.py scheduler tick|idx-tick|status")
         return 1
     subcommand = argv[0]
     if subcommand == "tick":
         return _run_scheduler_tick_command(app, argv)
     if subcommand == "idx-tick":
         return _run_scheduler_idx_tick_command(app, argv[1:])
-    if subcommand == "simulate-day":
-        return _run_scheduler_simulate_day_command(app, argv[1:])
     if subcommand == "status":
         return _run_scheduler_status_command(app, argv[1:])
     print(
         f"Unknown scheduler subcommand: {subcommand!r} "
-        "(expected 'tick', 'idx-tick', 'simulate-day', or 'status')"
+        "(expected 'tick', 'idx-tick', or 'status')"
     )
     return 1
 
@@ -4255,12 +4167,6 @@ if __name__ == "__main__":
     # falling into the REPL. Manual trigger only -- no background
     # scheduling, no daemon, no cron is introduced by this dispatch.
     if len(sys.argv) > 1 and sys.argv[1] == "scheduler":
-        if sys.argv[2:3] == ["simulate-day"]:
-            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as _tmp:
-                os.environ["DB_PATH"] = str(create_backup(DatabaseConfig.from_env().db_path, Path(_tmp)))
-                with build_application() as _app:
-                    _app.notification_manager.notify = lambda event: print(f"  would notify: {event.title}")
-                    sys.exit(_run_scheduler_command(_app, sys.argv[2:]))
         with build_application() as _app:
             sys.exit(_run_scheduler_command(_app, sys.argv[2:]))
     # Phase E Task 6 ("Wire the existing Telegram inbound control

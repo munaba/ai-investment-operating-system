@@ -1,23 +1,13 @@
-"""Hermes no-agent wrapper: one AIOS `scheduler idx-tick` run per cron fire.
+"""One run of the Windows task ``idx-tick`` (every 5 minutes on weekdays).
 
-Output contract (Hermes delivers stdout; exit 1 = alert):
-  - silent, exit 0   : nothing noteworthy (routine data_health_check /
-                       session_scan succeeded, or no job considered)
-  - lines,  exit 0   : a once-per-day job ran and succeeded
-  - ALERT,  exit 1   : non-zero rc, Traceback, unparseable output, any
-                       attempted job with outcome != SUCCESS, or a
-                       session_scan that ranked 0 symbols (once per day)
-  - SKIPPED, exit 1  : Yahoo unreachable during session hours on two probes
-                       30s apart (first time per local date only; later
-                       skips that day are silent)
+1. ``main.py scheduler idx-tick``: is today a trading day, and does the
+   calendar know this year?
+2. Rerun a v2 ranking that failed, once an hour until it succeeds.
+3. Back up the database and publish the dashboard once the session has closed,
+   or on the next working day if the laptop was off at the close.
 
-Words such as "error", "failed" or "WARNING" in the app's own log lines
-never trigger an alert on their own.
-
-After the tick, whatever its result, the wrapper also:
-  - backs up the database and publishes the dashboard once the session has
-    closed, or on the next working day if the laptop was off at the close;
-  - reruns a v2 ranking that failed, once an hour until it succeeds.
+Whatever this prints goes to Telegram: nothing when nothing happened, the
+result of step 2 or 3, or an ALERT with exit code 1.
 """
 
 import contextlib
@@ -29,7 +19,6 @@ import subprocess
 import sys
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
-from time import sleep
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aios_v2_rank  # noqa: E402
@@ -44,47 +33,18 @@ OLD = STATE_DIR / "idx_tick.log.old"
 STATE = STATE_DIR / "idx_tick_state.json"
 MAX_LOG = 5 * 1024 * 1024
 MAX_FIELD = 20000
-# A tick that fires right after the laptop wakes can run before Wi-Fi is
-# back (2026-12-08 13:40: woke at :33, probe failed at :39); probe again
-# after this many seconds before calling Yahoo down.
-PROBE_RETRY_WAIT = 30
 
 # WIB is UTC+7 all year (no DST); a fixed offset avoids needing tzdata on Windows.
 WIB = timezone(timedelta(hours=7), "WIB")
 
-# Yahoo is only needed while session_scan can fire (IDX open session,
-# Business/idx_market_calendar.py: 09:00-12:00 and 13:30-15:49).
-FETCH_WINDOWS = ((time(9, 0), time(12, 0)), (time(13, 30), time(15, 49)))
-SESSION_CLOSE = FETCH_WINDOWS[-1][1]
+# The backup and the published dashboard wait for this (IDX session 2 close).
+SESSION_CLOSE = time(15, 49)
 
-# Jobs that run on every eligible tick; silent when they succeed.
-ROUTINE_JOBS = {"data_health_check", "session_scan"}
-
-HEADER_RE = re.compile(r"^IDX SCHEDULER TICK\s")
-NO_JOB_RE = re.compile(r"^\s+\(no job considered this tick")
-JOB_RE = re.compile(r"^\s+- (?P<job>\w+): attempted=(?P<att>True|False) outcome=(?P<out>\w+)(?: detail=(?P<detail>.*))?$")
-
-PROBE_CODE = (
-    "import sys, yfinance as yf\n"
-    "d = yf.Ticker('BBCA.JK').history(period='5d')\n"
-    "sys.exit(0 if len(d) > 0 else 2)\n"
-)
+TICK_RE = re.compile(r"^IDX SCHEDULER TICK\s.*\btrading_day=(True|False)\s*$", re.MULTILINE)
 
 
 def now_wib():
     return datetime.now(WIB)
-
-
-def in_fetch_window(now):
-    t = now.timetz().replace(tzinfo=None)
-    return now.weekday() < 5 and any(a <= t < b for a, b in FETCH_WINDOWS)
-
-
-def yahoo_ok():
-    try:
-        return aios_v2_rank.run_python("-c", PROBE_CODE, timeout=25).returncode == 0
-    except (subprocess.TimeoutExpired, OSError):
-        return False
 
 
 def run_tick():
@@ -155,29 +115,6 @@ def alert(summary, out, err):
     return 1
 
 
-def parse_jobs(out):
-    header = no_job = False
-    jobs = []
-    for line in out.splitlines():
-        if HEADER_RE.match(line):
-            header = True
-        elif NO_JOB_RE.match(line):
-            no_job = True
-        else:
-            m = JOB_RE.match(line)
-            if m:
-                jobs.append(m.groupdict())
-    return header, no_job, jobs
-
-
-def detail_json(detail):
-    try:
-        v = json.loads(detail or "")
-        return v if isinstance(v, dict) else {}
-    except ValueError:
-        return {}
-
-
 def closing_date(now):
     """The latest weekday whose session has closed. The backup and the
     published dashboard should cover it (a holiday just gets an extra one)."""
@@ -192,7 +129,7 @@ def closing_date(now):
 def closing_steps(now, steps, quiet=False):
     """Run each step that has not covered `closing_date` yet; a failed one is
     tried again on the next tick and alerts once a day. `quiet`: do not report
-    success (no job ran on this tick, e.g. an exchange holiday)."""
+    success (the exchange is closed today)."""
     due, rc = closing_date(now), 0
     for name, step in steps:
         if load_state().get(f"{name}_done", "") >= due:
@@ -224,61 +161,26 @@ def retry_rankings(now, rank=aios_v2_rank.run):
             print(f"AIOS v2 {market.upper()} retry succeeded\n{out.getvalue().strip()}")
 
 
-def main(now=None, probe=yahoo_ok, tick=run_tick, publish=publish_snapshot, backup=backup_db, wait=sleep,
-         rank=aios_v2_rank.run):
+def main(now=None, tick=run_tick, publish=publish_snapshot, backup=backup_db, rank=aios_v2_rank.run):
     now = now or now_wib()
-    today = now.date().isoformat()
-
-    down = in_fetch_window(now) and not probe()
-    if down:
-        wait(PROBE_RETRY_WAIT)
-        down = not probe()
-    if down:
-        write_log(now, "SKIPPED provider_down")
-        if once_per_day("provider_down", today):
-            print("AIOS idx-tick SKIPPED: Yahoo unreachable")
-            return 1
-        return 0
-
-    rc, idle = report_tick(now, today, tick)
+    rc, trading_day = report_tick(now, tick)
     retry_rankings(now, rank)
-    return max(rc, closing_steps(now, (("backup", backup), ("publish", publish)), quiet=idle))
+    return max(rc, closing_steps(now, (("backup", backup), ("publish", publish)), quiet=not trading_day))
 
 
-def report_tick(now, today, tick):
-    """Run and report one tick; returns (exit code, True if no job was due)."""
+def report_tick(now, tick):
+    """Run one tick; returns (exit code, False if the exchange is closed today)."""
     rc, out, err = tick()
     write_log(now, f"rc={rc} stdout={out[-MAX_FIELD:]!r} stderr={err[-MAX_FIELD:]!r}")
 
+    seen = TICK_RE.search(out)
     if rc != 0:
-        return alert(f"rc={rc}", out, err), False
+        return alert(f"rc={rc}", out, err), True
     if "Traceback" in err or "Traceback" in out:
-        return alert("Traceback in output", out, err), False
-
-    header, no_job, jobs = parse_jobs(out)
-    if not header or (not jobs and not no_job):
-        return alert("unrecognised idx-tick output", out, err), False
-
-    bad = [j for j in jobs if j["att"] == "True" and j["out"] != "SUCCESS"]
-    if bad:
-        return alert(", ".join(f"{j['job']}={j['out']}" for j in bad), out, err), False
-
-    for j in jobs:
-        if j["job"] == "session_scan" and j["att"] == "True":
-            if detail_json(j["detail"]).get("total_symbols", 0) == 0 and once_per_day("empty_scan", today):
-                return alert("session_scan ranked 0 symbols", out, err), False
-
-    lines = []
-    for j in jobs:
-        if j["att"] != "True" or j["job"] in ROUTINE_JOBS:
-            continue
-        d = detail_json(j["detail"])
-        extra = d.get("status") or d.get("title") or ""
-        lines.append(f"AIOS {j['job']}: {j['out']}" + (f" ({extra})" if extra else ""))
-
-    if lines:
-        print("\n".join(lines))
-    return 0, no_job
+        return alert("Traceback in output", out, err), True
+    if not seen:
+        return alert("unrecognised idx-tick output", out, err), True
+    return 0, seen[1] == "True"
 
 
 if __name__ == "__main__":

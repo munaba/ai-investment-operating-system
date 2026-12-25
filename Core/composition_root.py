@@ -16,7 +16,6 @@ from Core.exceptions import ConfigurationError
 from Core.logger import get_logger
 from Core.market_config import CRYPTO_SYMBOLS
 from Core.tool_context_builder import ToolContextBuilder
-from Core.bootstrap import DEFAULT_PAPER_ACCOUNT_ID
 from Database.account_constants import DEFAULT_RISK_MAX_ORDER_VALUE
 from Database.database_config import DatabaseConfig
 from Database.database_manager import DatabaseManager
@@ -130,7 +129,6 @@ from Repository.persistence.performance_repository import PerformanceRepository
 from Business.decision_brief_policy import DecisionBriefPolicy
 from Business.risk_ledger_policy import RiskLedgerPolicy
 from Business.idx_market_calendar import load_idx_market_calendar
-from Business.data_freshness_policy import load_data_freshness_policy
 from Business.notification_dedup_policy import load_notification_dedup_policy
 from Repository.persistence.decision_brief_repository import DecisionBriefRepository
 from Repository.persistence.journal_repository import JournalRepository
@@ -619,23 +617,8 @@ class ApplicationGraph:
     #: (``main.py init``).
     journal_service: JournalService
 
-    #: Phase D addition (additive only, "Proactive IDX Scheduler
-    #: Routine"): the new ``IDXDailyScheduler``, built over this
-    #: graph's shared ``database_manager`` (three fresh Phase D
-    #: repositories -- ``SchedulerStateRepository``/
-    #: ``NotificationDedupRepository``/``AuditEventRepository``, over
-    #: that same instance, never a second ``DatabaseManager``) plus
-    #: this graph's already-built ``manual_scan_service``/
-    #: ``daily_report_orchestrator``/``notification_manager`` (see
-    #: :func:`_build_idx_daily_scheduler`) -- reuses the existing scan
-    #: and daily-report pipelines, never a second one. Read-mostly
-    #: beyond its own three Phase D tables: never touches
-    #: ``PaperTradingEngine``/``OrderLifecycleService``/
-    #: ``ExecutionService``. Not registered as a Tool; consumed only by
-    #: ``main.py``'s ``scheduler idx-tick``/``scheduler simulate-day``
-    #: commands. Applying ``Database.migrations_scheduler`` to a real
-    #: database remains a separate, manual, unchanged operator step
-    #: (``main.py init``).
+    #: Trading-day check and calendar alert, used by ``main.py``'s
+    #: ``scheduler idx-tick`` (see :func:`_build_idx_daily_scheduler`).
     idx_daily_scheduler: IDXDailyScheduler
 
     #: Phase D addition (additive only): the new ``HealthAuditService``,
@@ -2124,122 +2107,17 @@ def _build_sustained_use_final_review_service(
 
 def _build_idx_daily_scheduler(
     database_manager: DatabaseManager,
-    manual_scan_service: ManualScanService,
-    daily_report_orchestrator: DailyReportOrchestrator,
     notification_manager: NotificationManager,
-    account_id: str,
 ) -> IDXDailyScheduler:
-    """Construct (never connect, never migrate) Phase D's
-    ``IDXDailyScheduler`` -- the proactive IDX scheduler routine.
-
-    Builds three fresh Phase D repositories
-    (``SchedulerStateRepository``/``NotificationDedupRepository``/
-    ``AuditEventRepository``) over this graph's shared
-    ``database_manager`` -- the same shared instance every other
-    repository in this graph uses, never a second ``DatabaseManager``
-    -- plus one ``IDXMarketCalendar``/``DataFreshnessPolicy``/
-    ``NotificationDedupPolicy`` each, loaded from the environment via
-    their own ``load_*`` functions (mirrors
-    ``_build_journal_service``'s own "one stateless policy, loaded
-    once" convention).
-
-    Reuses ``manual_scan_service``/``daily_report_orchestrator``/
-    ``notification_manager`` -- the exact same shared instances this
-    graph already built (never a second ``ManualScanService`` or a
-    second scan/notification pipeline).
-
-    Runs no migration: applying ``Database.migrations_scheduler`` to a
-    real database remains a separate, manual operator step
-        (``main.py init``).
-
-        Gate 4 Phase I: also builds an evidence_adapter (DecisionCopilotSkill
-        wrapped by ``EvidenceProfileJobAdapter``) so the scheduler can run
-        JOB_EVIDENCE_PROFILE_ANALYSIS. If skill wiring fails for any
-        reason, job #6 is silently disabled and a warning is logged --
-        the other five jobs continue unaffected.
-        """
-    scheduler_state_repository = SchedulerStateRepository(database_manager)
-    notification_dedup_repository = NotificationDedupRepository(database_manager)
-    audit_event_repository = AuditEventRepository(database_manager)
-    idx_market_calendar = load_idx_market_calendar()
-    # A 5-minute cron would otherwise trigger ~64 full Yahoo scans per
-    # trading day. Default 30 minutes; set 0 to scan on every tick.
-    session_scan_min_interval_seconds = 60.0 * config.get_float("AIOS_SESSION_SCAN_MIN_INTERVAL_MINUTES", 30.0)
-    data_freshness_policy = _freshness_policy_covering_scan_interval(
-        load_data_freshness_policy(), session_scan_min_interval_seconds
-    )
-    notification_dedup_policy = load_notification_dedup_policy()
-
-    # Gate 4 Phase I: evidence_adapter for job #6
-    evidence_adapter = None
-    try:
-        from Repository.persistence.journal_repository import JournalRepository
-        from Repository.persistence.performance_repository import PerformanceRepository
-        from Orchestration.decision_copilot import DecisionCopilotSkill
-        from Orchestration.evidence_profile_job_adapter import EvidenceProfileJobAdapter
-        from Core.logger import get_logger
-
-        logger = get_logger(__name__)
-
-        journal_repository = JournalRepository(database_manager)
-        performance_repository = PerformanceRepository(database_manager)
-        skill = DecisionCopilotSkill(journal_repository, performance_repository)
-        evidence_adapter = EvidenceProfileJobAdapter(skill)
-    except Exception:
-        from Core.logger import get_logger
-        logger = get_logger(__name__)
-        logger.warning("evidence_adapter wiring failed; job #6 disabled", exc_info=True)
-
+    """Construct the calendar check behind ``scheduler idx-tick`` over this
+    graph's shared ``database_manager`` and ``notification_manager``."""
     return IDXDailyScheduler(
-        idx_market_calendar=idx_market_calendar,
-        scheduler_state_repository=scheduler_state_repository,
-        notification_dedup_repository=notification_dedup_repository,
-        notification_dedup_policy=notification_dedup_policy,
-        data_freshness_policy=data_freshness_policy,
-        audit_event_repository=audit_event_repository,
-        manual_scan_service=manual_scan_service,
-        daily_report_orchestrator=daily_report_orchestrator,
+        idx_market_calendar=load_idx_market_calendar(),
+        notification_dedup_repository=NotificationDedupRepository(database_manager),
+        notification_dedup_policy=load_notification_dedup_policy(),
+        audit_event_repository=AuditEventRepository(database_manager),
         notification_manager=notification_manager,
-        account_id=account_id,
-        evidence_adapter=evidence_adapter,
-        session_scan_min_interval_seconds=session_scan_min_interval_seconds,
     )
-
-
-#: Headroom added on top of the session-scan interval when deriving the
-#: minimum freshness window: one 5-minute tick, the scan-interval
-#: tolerance, and the scan's own run time.
-_FRESHNESS_HEADROOM_SECONDS: float = 900.0
-
-
-def _freshness_policy_covering_scan_interval(policy, scan_interval_seconds: float):
-    """Widen ``policy`` so data cannot go STALE between two on-schedule scans.
-
-    The 15-minute default window was shorter than the 30-minute scan
-    interval, so every regular session flipped FRESH/STALE all day and
-    paged Telegram on each flip (2026-11-24 production log: 61 of 98
-    health checks STALE, 8 freshness alerts). A window must cover the
-    gap between scans plus headroom; a shorter configured value is
-    raised, with a warning, instead of producing guaranteed noise.
-    """
-    from Business.data_freshness_policy import DataFreshnessPolicy
-
-    floor = scan_interval_seconds + _FRESHNESS_HEADROOM_SECONDS if scan_interval_seconds > 0 else 0.0
-    if policy.freshness_window_seconds >= floor:
-        return policy
-    from Core.logger import get_logger
-
-    # Only an operator-set value is worth a warning; widening the built-in
-    # default is the expected path and would otherwise log on every tick.
-    explicit = config.get("DATA_FRESHNESS_WINDOW_SECONDS") not in (None, "")
-    log = get_logger(__name__).warning if explicit else get_logger(__name__).debug
-    log(
-        "DATA_FRESHNESS_WINDOW_SECONDS=%.0f is shorter than the session-scan interval "
-        "plus headroom; using %.0f s so on-schedule data is not reported STALE",
-        policy.freshness_window_seconds,
-        floor,
-    )
-    return DataFreshnessPolicy(freshness_window_seconds=floor)
 
 
 def _build_health_audit_service(database_manager: DatabaseManager) -> HealthAuditService:
@@ -4649,20 +4527,7 @@ def build_application(
         notification_manager,
     )
 
-    # Phase D ("Proactive IDX Scheduler Routine"): idx_daily_scheduler
-    # must be built after manual_scan_service and
-    # daily_report_orchestrator (both immediately above), reusing both
-    # -- never a second scan or daily-report pipeline. See
-    # _build_idx_daily_scheduler()/_build_health_audit_service() and
-    # ApplicationGraph.idx_daily_scheduler/health_audit_service. Purely
-    # additive: nothing below this line reads either yet.
-    idx_daily_scheduler = _build_idx_daily_scheduler(
-        database_manager,
-        manual_scan_service,
-        daily_report_orchestrator,
-        notification_manager,
-        DEFAULT_PAPER_ACCOUNT_ID,
-    )
+    idx_daily_scheduler = _build_idx_daily_scheduler(database_manager, notification_manager)
     health_audit_service = _build_health_audit_service(database_manager)
 
     # Activation 5.6: Strategy Attribution production wiring.

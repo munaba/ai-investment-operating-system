@@ -11,7 +11,7 @@ Three Windows Task Scheduler tasks in the folder `\AIOS\`:
 
 | Task | Schedule (WIB, Mon-Fri) | What it does |
 |---|---|---|
-| `idx-tick` | every 5 min, 08:00-15:55 | `main.py scheduler idx-tick`; after the session: verified backup and dashboard publish, retried on later ticks if they fail (`hermes/aios_idx_tick.py`) |
+| `idx-tick` | every 5 min, 08:00-15:55 | checks the trading day and reruns a failed v2 ranking; after the session: verified backup and dashboard publish, retried on later ticks if they fail (`hermes/aios_idx_tick.py`) |
 | `v2-rank-idx` | 08:30 | `main.py v2 rank --market idx`; picks go to Telegram on a rebalance (`hermes/aios_v2_rank_idx.py`) |
 | `v2-rank-us` | 20:45 | same for US stocks, before the US open (`hermes/aios_v2_rank_us.py`) |
 
@@ -31,12 +31,8 @@ Three Windows Task Scheduler tasks in the folder `\AIOS\`:
 ## Looking without running jobs
 
 ```powershell
-python Orchestration/tick_runner.py --dry-run   # date, trading day and session only
-python main.py scheduler simulate-day           # a whole day on a temporary copy of the database
+python main.py scheduler idx-tick   # date, session and trading day; runs no scan
 ```
-
-`main.py scheduler idx-tick` and `tick_runner.py` without `--dry-run` are
-real ticks.
 
 ## After pulling new code
 
