@@ -663,6 +663,7 @@ def _run_sustained_use_final_feedback(app, argv: list[str]) -> int:
             window_id=_integer(options.get("--window-id"), "--window-id"),
             operator_rating=_integer(options.get("--rating"), "--rating"),
             concerns=[value for flag, value in zip(argv[::2], argv[1::2]) if flag == "--concern"] or None,
+            account_id=DEFAULT_PAPER_ACCOUNT_ID,
             **{name: options.get(flag) for flag, name in texts.items()},
         )
     except ValidationError as exc:
@@ -699,6 +700,7 @@ def _run_sustained_use_final_decide(app, argv: list[str]) -> int:
             window_id=_integer(options.get("--window-id"), "--window-id"),
             decision_note=options.get("--note"),
             decided_by=options.get("--decided-by"),
+            account_id=DEFAULT_PAPER_ACCOUNT_ID,
         )
     except ValidationError as exc:
         print(f"Cannot record final decision: {exc.message}")

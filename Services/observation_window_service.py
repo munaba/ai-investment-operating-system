@@ -47,6 +47,8 @@ class ObservationWindowService:
 
         start_dt = self._parse_datetime(start_at, "start_at")
         end_dt = self._parse_datetime(end_at, "end_at")
+        if (start_dt.tzinfo is None) != (end_dt.tzinfo is None):
+            raise ValueError("start_at and end_at must both have a UTC offset, or neither.")
         if end_dt <= start_dt:
             raise ValueError(f"end_at ({end_at!r}) must be strictly after start_at ({start_at!r}).")
 

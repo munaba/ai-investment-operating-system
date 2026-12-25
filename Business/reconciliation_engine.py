@@ -22,10 +22,9 @@ _STATUS_FILLED = "FILLED"
 _STATUS_OPEN = "open"
 _STATUS_CLOSED = "closed"
 
-#: Allowed difference for float noise, absolute, in shares or account currency. Too small for large
-#: amounts: near 100 million rupiah one float step is 1.5e-8, so a cash replay with fractional
-#: prices can report a false mismatch.
-_EPSILON = 1e-9
+#: Allowed difference for float noise, in shares or account currency. Near 100 million rupiah one
+#: float step is already 1.5e-8, and a replay adds up many of them.
+_EPSILON = 0.01
 
 NOT_VERIFIABLE_CASH_HISTORY = (
     "Trade<->Cash full-history reconciliation: NOT VERIFIABLE -- the cash of "

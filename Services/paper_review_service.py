@@ -37,7 +37,7 @@ NOT_AVAILABLE = "NOT_AVAILABLE"
 INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
 
 # Whether an accepted TAKE was carried out.
-#   FOLLOWED: linked to an order, and an outcome is recorded (it can still be OPEN).
+#   FOLLOWED: linked to an order, and the position is closed.
 #   NOT_EXECUTED: never linked to an order.
 #   OUTCOME_PENDING: linked to an order, but no outcome is recorded.
 #   NOT_APPLICABLE: a SKIP, a WAIT, or a TAKE that the risk limits rejected.
@@ -264,7 +264,7 @@ class PaperReviewService:
             return ADHERENCE_NOT_APPLICABLE
         if not approved_paper:
             return ADHERENCE_NOT_EXECUTED
-        if entry.outcome_status is None:
+        if entry.outcome_status in (None, "OPEN"):
             return ADHERENCE_OUTCOME_PENDING
         return ADHERENCE_FOLLOWED
 

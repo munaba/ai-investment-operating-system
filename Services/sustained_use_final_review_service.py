@@ -166,10 +166,12 @@ class SustainedUseFinalReviewService:
         free_text: Optional[str] = None,
         concerns: Optional[Sequence[str]] = None,
         operator_label: Optional[str] = None,
+        account_id: Optional[str] = None,
     ) -> OperatorFeedback:
         """Store one piece of feedback and link it to the record of the window.
 
-        Every field is optional and stored as given.
+        Every field is optional and stored as given. ``account_id`` is for the evidence of the
+        record, as in ``refresh_review``.
         """
         window = self._resolve_window(window_id)
         feedback = self._feedback_repository.create(
@@ -185,9 +187,8 @@ class SustainedUseFinalReviewService:
             operator_label=operator_label,
         )
 
-        # Refresh the record so it lists this feedback. There is no account here, so the
-        # stored evidence loses its account-level parts until the next refresh_review.
-        review_result = self._review_service.generate_review(window_id=window.window_id)
+        # Refresh the record so it lists this feedback.
+        review_result = self._review_service.generate_review(window_id=window.window_id, account_id=account_id)
         self._refresh_record(window, review_result)
 
         return feedback
