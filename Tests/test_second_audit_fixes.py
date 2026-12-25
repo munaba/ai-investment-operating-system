@@ -194,3 +194,21 @@ def test_live_secrets_are_not_visible_to_tests() -> None:
 
     assert not config.get("TELEGRAM_BOT_TOKEN") and not config.get("TELEGRAM_CHAT_ID")
     assert logging.getLogger("Core.composition_root").handlers
+
+
+def test_a_bot_token_in_an_error_is_not_stored() -> None:
+    from Business.telegram_command_router import PARSED, ParsedCommand
+    from Orchestration.telegram_command_executor import TelegramCommandExecutor
+
+    token = "123456789:" + "A" * 35
+
+    class Broken:
+        def run_scan(self, generated_at):
+            raise RuntimeError(f"https://api.telegram.org/bot{token}/sendMessage failed")
+
+    executor = TelegramCommandExecutor(Broken(), None, None, None)
+    parsed = ParsedCommand(
+        action=PARSED, is_valid=True, command="/scan", args=(), symbol=None, raw_text="/scan", reason=None
+    )
+    result = executor.execute(parsed, chat_id="1", update_id=1)
+    assert not result.success and token not in result.detail

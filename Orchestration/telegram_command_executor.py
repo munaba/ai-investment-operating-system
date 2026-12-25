@@ -17,6 +17,7 @@ from Business.telegram_command_router import PARSED as PARSE_PARSED
 from Business.telegram_command_router import ParsedCommand
 from Business.telegram_command_router import UNKNOWN_COMMAND as PARSE_UNKNOWN_COMMAND
 from Core.bootstrap import DEFAULT_PAPER_ACCOUNT_ID
+from Core.redaction import redact_secrets
 from Database.models import DecisionBrief, JournalEntry
 from Repository.persistence.telegram_command_audit_repository import (
     ERROR,
@@ -142,7 +143,7 @@ class TelegramCommandExecutor:
                 chat_id=chat_id,
                 update_id=update_id,
                 raw_text=parsed.raw_text,
-                detail=str(exc),
+                detail=redact_secrets(exc),
             )
 
         return ExecutionResult(
