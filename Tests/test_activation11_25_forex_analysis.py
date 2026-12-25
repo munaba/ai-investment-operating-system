@@ -69,6 +69,7 @@ def test_scan_dispatch():
         seen.append(os.environ.get("AIOS_MARKET")); return type("R", (), {"recommendations": []})()
     App.manual_scan_service = None
     app = App(); app.manual_scan_service = type("S", (), {"run_scan": run_scan})()
+    app.watchlist_repository = type("W", (), {"list_all": lambda self: ["EUR/USD"]})()
     main._print_manual_scan_report = lambda r: None
     main._print_scan_snapshot_rows = lambda *a: None
     try:
