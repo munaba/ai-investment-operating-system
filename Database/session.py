@@ -30,8 +30,7 @@ def transaction(database: BaseDatabase, *, exclusive: bool = False) -> Iterator[
     session = Session(database)
     try:
         yield session
+        database.commit()
     except Exception:
         database.rollback()
         raise
-    else:
-        database.commit()

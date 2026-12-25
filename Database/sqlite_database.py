@@ -327,18 +327,20 @@ class SQLiteDatabase(BaseDatabase):
         """End the innermost transaction or savepoint.
 
         Raises:
-            DatabaseError: If no transaction is active or the commit fails.
+            DatabaseError: If no transaction is active or the commit fails. After a failed commit
+                the transaction is still active: the caller has to roll it back.
         """
         connection = self._ensure_connected()
         stack: List[str] = self._local.savepoint_stack
         if not stack:
             raise DatabaseError("No active transaction to commit")
         try:
-            name = stack.pop()
+            name = stack[-1]
             if name == _ROOT_TRANSACTION:
                 connection.commit()
             else:
                 connection.execute(f"RELEASE SAVEPOINT {name}")
+            stack.pop()
         except sqlite3.Error as exc:
             raise DatabaseError("Failed to commit transaction", details={"error": str(exc)}) from exc
 
