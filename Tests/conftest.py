@@ -26,6 +26,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Before any AIOS import: python-dotenv searches parent folders, so a checkout
+# below C:\AIOS (every worktree) would pick up the live .env, and a test could
+# send real Telegram messages or use the paid AI key. Without any .env a local
+# run also has the same settings as CI.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+for _secret in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "GEMINI_API_KEY"):
+    os.environ[_secret] = ""
+
 import pytest
 
 from Database.sqlite_database import SQLiteDatabase, close_all_instances
@@ -46,7 +54,7 @@ from Tests.integration_test import test_instantiation_and_health_checks
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _HAS_TEST_FUNCTION = re.compile(r"^\s*def test_", re.MULTILINE)
-_SCRIPT_TIMEOUT_SECONDS = 600
+_SCRIPT_TIMEOUT_SECONDS = 300  # the slowest script needs about 60 s
 _template_db: Path | None = None
 
 
@@ -86,6 +94,31 @@ class ScriptFailure(Exception):
     pass
 
 
+def run_bounded(args: list[str], *, cwd: Path, env: dict[str, str], timeout: float) -> tuple[int, str]:
+    """Run ``args`` and return (exit code, combined output); kill it and all
+    its children at ``timeout``.
+
+    ``subprocess.run(capture_output=True, timeout=...)`` kills only the direct
+    child and then waits for its pipes, which a grandchild keeps open: on
+    2026-12-21 and 2026-12-23 one script held CI until the 45-minute job limit.
+    """
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
+            proc.kill()
+            proc.wait()
+            code = None
+        out.seek(0)
+        text = out.read().decode("utf-8", errors="replace")
+    if code is None:
+        raise ScriptFailure(f"timed out after {timeout:g}s\n" + "\n".join(text.strip().splitlines()[-25:]))
+    return code, text
+
+
 class ScriptFile(pytest.File):
     def collect(self):
         yield ScriptItem.from_parent(self, name="script")
@@ -102,15 +135,11 @@ class ScriptItem(pytest.Item):
             shutil.copyfile(_migrated_template(), db)
             env = {**os.environ, "DB_PATH": str(db), "PYTHONIOENCODING": "utf-8",
                    "PYTHONPATH": str(_REPO_ROOT)}
-            try:
-                proc = subprocess.run([sys.executable, str(self.path)], cwd=_REPO_ROOT, env=env, check=False,
-                                      capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                      timeout=_SCRIPT_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired as exc:
-                raise ScriptFailure(f"timed out after {_SCRIPT_TIMEOUT_SECONDS}s") from exc
-        if proc.returncode != 0:
-            tail = "\n".join((proc.stdout + "\n" + proc.stderr).strip().splitlines()[-25:])
-            raise ScriptFailure(f"exit code {proc.returncode}\n{tail}")
+            code, output = run_bounded([sys.executable, str(self.path)], cwd=_REPO_ROOT, env=env,
+                                       timeout=_SCRIPT_TIMEOUT_SECONDS)
+        if code != 0:
+            tail = "\n".join(output.strip().splitlines()[-25:])
+            raise ScriptFailure(f"exit code {code}\n{tail}")
 
     def repr_failure(self, excinfo):
         if isinstance(excinfo.value, ScriptFailure):
