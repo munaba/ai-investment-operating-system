@@ -1,6 +1,8 @@
 from __future__ import annotations
  
+import copy
 import logging
+import os
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -54,6 +56,18 @@ class RedactingFormatter(logging.Formatter):
         return redact_secrets(super().format(record))
 
 
+class ConsoleFormatter(RedactingFormatter):
+    """No traceback for errors main.py itself reports: it prints a clear message
+    and the traceback is in the log file. Other modules keep theirs, because the
+    tick wrapper raises an alert when it sees one."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        if record.name == "__main__" and record.exc_info:
+            record = copy.copy(record)
+            record.exc_info = record.exc_text = None
+        return super().format(record)
+
+
 class LoggerFactory:
     """Thread-safe singleton factory that creates and caches configured loggers.
  
@@ -65,6 +79,7 @@ class LoggerFactory:
     _instance: Optional["LoggerFactory"] = None
     _lock: Lock = Lock()
     _loggers: ClassVar[Dict[str, logging.Logger]] = {}  # shared by design (singleton cache)
+    _handlers: ClassVar[tuple[logging.Handler, ...]] = ()
  
     def __new__(cls) -> "LoggerFactory":
         """Create or return the existing singleton instance.
@@ -84,6 +99,27 @@ class LoggerFactory:
         """Create the ``logs`` directory automatically if it does not exist."""
         _LOG_DIR.mkdir(parents=True, exist_ok=True)
  
+    def _shared_handlers(self) -> tuple[logging.Handler, ...]:
+        """One console and one file handler for all loggers.
+
+        Each logger used to open logs/app.log itself. Windows cannot rename a
+        file that is open elsewhere, so it was never rotated and only grew.
+        """
+        if not self._handlers:
+            formatter = RedactingFormatter(fmt=_LOG_FORMAT, datefmt=_DATE_FORMAT)
+            console = logging.StreamHandler(stream=sys.stdout)
+            # The file keeps every DEBUG line; on the console they were 72% of
+            # the tick log. AIOS_LOG_LEVEL=DEBUG brings them back.
+            console.setLevel(logging.getLevelNamesMapping().get(
+                os.environ.get("AIOS_LOG_LEVEL", "").strip().upper(), logging.INFO))
+            file = WinError32SafeRotatingFileHandler(
+                filename=_LOG_FILE, maxBytes=_MAX_BYTES, backupCount=_BACKUP_COUNT, encoding="utf-8",
+            )
+            console.setFormatter(ConsoleFormatter(fmt=_LOG_FORMAT, datefmt=_DATE_FORMAT))
+            file.setFormatter(formatter)
+            type(self)._handlers = (console, file)
+        return self._handlers
+
     def get_logger(self, name: str = "agent_framework", level: int = logging.DEBUG) -> logging.Logger:
         """Get a configured logger, creating and caching it on first use.
  
@@ -109,22 +145,8 @@ class LoggerFactory:
             logger.propagate = False
  
             if not logger.handlers:
-                formatter = RedactingFormatter(fmt=_LOG_FORMAT, datefmt=_DATE_FORMAT)
- 
-                console_handler = logging.StreamHandler(stream=sys.stdout)
-                console_handler.setLevel(level)
-                console_handler.setFormatter(formatter)
-                logger.addHandler(console_handler)
- 
-                file_handler = WinError32SafeRotatingFileHandler(
-                    filename=_LOG_FILE,
-                    maxBytes=_MAX_BYTES,
-                    backupCount=_BACKUP_COUNT,
-                    encoding="utf-8",
-                )
-                file_handler.setLevel(level)
-                file_handler.setFormatter(formatter)
-                logger.addHandler(file_handler)
+                for handler in self._shared_handlers():
+                    logger.addHandler(handler)
  
             self._loggers[name] = logger
             return logger
