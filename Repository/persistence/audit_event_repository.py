@@ -46,26 +46,6 @@ class AuditEventRepository(BasePersistenceRepository):
         result = self._execute("SELECT * FROM audit_events ORDER BY id ASC")
         return [self._row_to_event(row) for row in result.rows]
 
-    def list_by_event_type(self, event_type: str, limit: int = 50) -> List[AuditEvent]:
-        """Newest first."""
-        result = self._execute(
-            "SELECT * FROM audit_events WHERE event_type = ? ORDER BY id DESC LIMIT ?",
-            (event_type, limit),
-        )
-        return [self._row_to_event(row) for row in result.rows]
-
-    def list_evidence_analysis_history(self, days: int = 30, limit: int = 100) -> List[AuditEvent]:
-        """Successful ``evidence_profile_analysis`` jobs of the last ``days`` days, newest first.
-        Nothing in the program records this job type at the moment."""
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-        result = self._execute(
-            "SELECT * FROM audit_events WHERE created_at >= ? AND event_type = 'job_succeeded' "
-            "AND json_extract(payload, '$.job_type') = 'evidence_profile_analysis' "
-            "ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        return [self._row_to_event(row) for row in result.rows]
-
     @staticmethod
     def _row_to_event(row) -> AuditEvent:
         return AuditEvent(

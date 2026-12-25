@@ -28,20 +28,14 @@ _STATUS_CLOSED = "closed"
 _EPSILON = 1e-9
 
 NOT_VERIFIABLE_CASH_HISTORY = (
-    "Trade<->Cash full-history reconciliation: NOT VERIFIABLE WITH CURRENT "
-    "PERSISTED STATE -- no persisted starting-cash/cash-history table exists "
-    "in this codebase to anchor a replay (Account.cash is a single mutable "
-    "current value with no audit trail). Pass starting_cash explicitly "
-    "(e.g. the account's cash immediately after creation, before any trade) "
-    "to verify against a known anchor."
+    "Trade<->Cash full-history reconciliation: NOT VERIFIABLE -- the cash of "
+    "the account before its first trade is not stored. Pass starting_cash to "
+    "check it."
 )
 NOT_VERIFIABLE_PORTFOLIO_VALUATION = (
-    "Portfolio equity/valuation (mark-to-market): NOT VERIFIABLE WITH "
-    "CURRENT PERSISTED STATE -- no PortfolioSnapshot exists (Activation 3.9 "
-    "STEP 1 audit sec. 5, confirmed GAP) and no market-price source is wired "
-    "to this engine. Account.equity/buying_power are pass-through-only and "
-    "are never recomputed anywhere in this codebase (see "
-    "Business.account_balance_service module docstring)."
+    "Portfolio equity/valuation (mark-to-market): NOT VERIFIABLE -- this check "
+    "has no market prices. Account.equity and buying_power are not recomputed "
+    "after a trade."
 )
 
 

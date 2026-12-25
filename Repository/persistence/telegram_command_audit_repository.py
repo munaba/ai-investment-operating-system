@@ -58,19 +58,6 @@ class TelegramCommandAuditRepository(BasePersistenceRepository):
         )
         return [self._row_to_audit(row) for row in result.rows]
 
-    def list_by_chat(self, chat_id: str, limit: int = 50) -> List[TelegramCommandAudit]:
-        """Newest first."""
-        result = self._execute(
-            """
-            SELECT * FROM telegram_command_audit
-            WHERE chat_id = ?
-            ORDER BY id DESC
-            LIMIT ?
-            """,
-            (chat_id, limit),
-        )
-        return [self._row_to_audit(row) for row in result.rows]
-
     def list_all(self) -> List[TelegramCommandAudit]:
         result = self._execute("SELECT * FROM telegram_command_audit ORDER BY id ASC")
         return [self._row_to_audit(row) for row in result.rows]

@@ -28,7 +28,7 @@ DEFAULT_PAPER_ACCOUNT_CURRENCY: str = "IDR"
 DEFAULT_PAPER_ACCOUNT_BALANCE: float = 100_000_000.0
 
 #: Content of ``.env.example``. Placeholders only, never a real credential.
-CONFIG_TEMPLATE_CONTENT: str = """# AIOS configuration template (Activation 1.4)
+CONFIG_TEMPLATE_CONTENT: str = """# AIOS configuration template
 # Safe to commit: placeholders only, no real credentials.
 # Copy to `.env` and fill in real values locally -- `.env` itself is
 # already listed in .gitignore and must stay that way.

@@ -264,18 +264,6 @@ class PortfolioSnapshot:
     timestamp: str
     exposure: Optional[float] = None
     valuation_status: Optional[str] = None
-    """Phase G Task 3 addition (see ``Database.migrations_portfolio_
-    snapshot_valuation_status``). Portfolio-level summary of the
-    per-position valuation freshness labels
-    ``Business.unrealized_pnl_engine.UnrealizedPnLEngine`` attached
-    when composing this snapshot: ``"FRESH"`` if every open position's
-    market price was fresh, ``"STALE"`` if at least one open position
-    fell back to a retained last-good price, or ``None`` if freshness
-    tracking was not enabled for this snapshot (the pre-Phase-G-Task-3
-    default) or the account has no open positions. Never
-    ``"UNAVAILABLE"`` on a persisted row -- an unavailable valuation
-    fails the whole snapshot (``ValidationError``) rather than being
-    persisted, per ``PortfolioSnapshotService.take_snapshot``."""
 
 
 @dataclass

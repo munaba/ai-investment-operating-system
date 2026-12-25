@@ -183,9 +183,7 @@ def _check_database_and_migrations(db_config: DatabaseConfig) -> tuple[Section, 
                 status=BLOCKED,
                 detail=(
                     "Database not initialized -- no migrations can have run. "
-                    "Not a migration failure; run the domain migration scripts "
-                    "(e.g. main.py init) or a future Activation "
-                    "1.3 unified runner to initialize."
+                    "Run 'python main.py init'."
                 ),
             )
         )
@@ -279,8 +277,8 @@ def _check_telegram() -> Section:
             label="Telegram credentials",
             status=OPTIONAL_MISSING,
             detail=(
-                f"not configured (missing: {', '.join(missing)}) -- Telegram "
-                "is not required by any current production command path"
+                f"not configured (missing: {', '.join(missing)}) -- picks are "
+                "ranked and stored, but no message is sent"
             ),
         )
 
@@ -458,7 +456,7 @@ def _check_data_provider() -> Section:
             detail=(
                 "importable. Reachability against Yahoo Finance's live "
                 "service is NOT verified here -- doctor performs no network "
-                "download to avoid rate limits/large transfers (Section 4.7)."
+                "download to avoid rate limits/large transfers."
             ),
         )
     else:
@@ -499,11 +497,8 @@ def _check_product_mode() -> Section:
             label="Broker/live execution",
             status=READY if status.live_execution_disabled else BLOCKED,
             detail=(
-                "disabled -- no broker adapter exists in this codebase "
-                "(Activation 8 not built) and "
-                "Orchestration.permission_context.PermissionContext "
-                "defaults live_execution_allowed=False with no override "
-                "anywhere in Core.composition_root"
+                "disabled -- this program has no broker connection, and "
+                "PermissionContext.live_execution_allowed is False"
                 if status.live_execution_disabled
                 else "NOT disabled -- this mode permits live execution"
             ),

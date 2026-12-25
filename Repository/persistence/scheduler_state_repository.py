@@ -22,10 +22,6 @@ class SchedulerStateRepository(BasePersistenceRepository):
         )
         return self._row_to_run(result.rows[0]) if result.rows else None
 
-    def has_succeeded(self, job_type: str, trading_date: str) -> bool:
-        row = self.get(job_type, trading_date)
-        return row is not None and row.status == STATUS_SUCCESS
-
     def start(
         self,
         job_type: str,
