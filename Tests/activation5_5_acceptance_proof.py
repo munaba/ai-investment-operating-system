@@ -60,8 +60,6 @@ def main() -> int:
 
     from Core.composition_root import build_application
     from Core.init_command import run_init
-    from Database.migration_cli_helper import apply_domain_migrations
-    from Database.migrations_portfolio_snapshots import PORTFOLIO_SNAPSHOTS_MIGRATIONS
     from Orchestration.market_price_tool import MarketPriceTool
     from Orchestration.skill_result import SkillResult
     import main as cli
@@ -102,8 +100,6 @@ def main() -> int:
     rc = run_init()
     check(rc == 0, "run_init() exited 0 on a brand-new database")
     check(db_path.is_file(), f"database file created at {db_path}")
-    rc2 = apply_domain_migrations(PORTFOLIO_SNAPSHOTS_MIGRATIONS, "portfolio snapshot")
-    check(rc2 == 0, "portfolio_snapshots migration applied (not part of main.py init's canonical registry)")
 
     with patch.object(MarketPriceTool, "execute", fake_execute):
         app = build_application()

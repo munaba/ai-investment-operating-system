@@ -21,7 +21,7 @@ SCOPE
   ``timezone`` only new import, ``fromisoformat`` consolidated into helper).
 
 Run:
-    python Tests/test_phase_i_gate3.1_datetime.py
+    python Tests/test_phase_i_gate3_1_datetime.py
 
 Expected pre-fix  (RED):  Phase A: ~5 FAIL, Phase C+D: all PASS.
 Expected post-fix (GREEN): every case PASS.

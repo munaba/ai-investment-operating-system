@@ -464,7 +464,6 @@ class ReconciliationEngine:
     # ``quantity``/``symbol``/``stop_loss``) through the existing,
     # already-LOCKED policy functions (``Business.position_manager.
     # is_stop_loss_side_valid`` -- the direction-aware LONG/SHORT rule,
-    # not ``Business.forex_stop_loss_policy``'s BUY/SELL-sided one,
     # since reconciliation reads a persisted ``direction``, not an
     # order ``action`` -- ``Business.forex_pip_policy.
     # calculate_pip_value``, ``Business.forex_margin_policy.

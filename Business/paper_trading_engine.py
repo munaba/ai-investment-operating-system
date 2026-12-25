@@ -382,10 +382,7 @@ from Business.position_manager import (
 )
 #: Activation 11.14 -- reuses ``PositionManager``'s own LOCKED
 #: direction/asset-class domain constants rather than re-declaring
-#: local string literals, mirroring ``Business.forex_order_preview``'s
-#: existing precedent of importing a leading-underscore name across a
-#: ``Business.*`` module boundary when it is the single source of
-#: truth for a shared domain value.
+#: local string literals.
 from Business.position_manager import _DIRECTION_LONG, _DIRECTION_SHORT, _FOREX_ASSET_CLASS
 from Business.us_market_policy import (
     US_ORDER_ALLOWED_SESSIONS,
@@ -737,10 +734,8 @@ class PaperTradingEngine:
             max_daily_loss: Activation 8.4 addition. When not
                 ``None``, the "daily loss" gate rejects a BUY once the
                 account's summed ``Position.realized_pnl`` (see gate
-                15's inline comment for the honestly-documented
-                "cumulative, not calendar-day" caveat this shares with
-                ``Business.daily_performance_service.
-                DailyPerformanceService``) is a loss whose magnitude
+                15's inline comment: it is cumulative, not per calendar
+                day) is a loss whose magnitude
                 already meets or exceeds this ceiling -- a
                 non-negative number of account-currency units.
                 Defaults to ``None`` (no daily-loss ceiling
@@ -1667,9 +1662,7 @@ class PaperTradingEngine:
         # when a risk limit fires, the opposite of what a loss limit
         # is for.
         #
-        # Honestly-documented limitation (shared with, and no worse
-        # than, Business.daily_performance_service.
-        # DailyPerformanceService's own "realized_result" field): this
+        # Known limitation: this
         # engine has no calendar/timezone/trading-day boundary of its
         # own (LOCKED for this codebase -- see that service's module
         # docstring) and Position.realized_pnl is a cumulative,

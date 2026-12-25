@@ -15,10 +15,7 @@ LOCKED components:
     * ``Services.risk_management_service.RiskManagementService`` -- the
       one and only risk engine in this codebase. This service never
       computes a stop, target, position size, or risk amount itself;
-      it only forwards caller-supplied risk parameters (mirroring
-      ``Business.dry_run_order_service.DryRunOrderService``'s own
-      "risk parameters are optional, caller-supplied, never invented"
-      convention) into ``RiskManagementService.execute()`` and persists
+      it only forwards optional, caller-supplied risk parameters into ``RiskManagementService.execute()`` and persists
       its verbatim output.
 
 Every non-``SUCCESS`` status is a dead end by design: no plan is ever

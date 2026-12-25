@@ -27,11 +27,8 @@ class DailyPerformanceRepository(BasePersistenceRepository):
     * create, update, or cancel an ``Order`` or ``Trade``,
     * update or delete a previously recorded daily performance row.
 
-    All of that composition/computation is
-    ``Business.daily_performance_service.DailyPerformanceService``'s
-    job, exactly the same division of responsibility
-    ``PortfolioSnapshotRepository`` already establishes relative to
-    ``PortfolioSnapshotService``.
+    All of that is the caller's job. Nothing in the application writes
+    this table at the moment; the dashboard only reads it.
 
     Immutable / append-only (LOCKED design decision, mirrors
     ``PortfolioSnapshotRepository``/``TradeRepository``): this

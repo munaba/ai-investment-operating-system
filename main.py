@@ -3262,9 +3262,7 @@ def _normalized_forex_pair_or_none(symbol: str) -> Optional[str]:
     source of truth -- ``Business.forex_pip_policy._normalize_pair``
     (well-formedness + normalization) and ``...SUPPORTED_PIP_VALUE_PAIRS``
     (the actual supported-pair allowlist, currently exactly
-    ``"EUR/USD"``/``"GBP/USD"``) -- the same pair universe
-    ``Business.forex_order_preview.preview_forex_order`` already uses.
-    No second pair list is introduced here. Never raises: a malformed
+    ``"EUR/USD"``/``"GBP/USD"``). No second pair list is introduced here. Never raises: a malformed
     or unsupported pair simply returns ``None`` so the CLI layer can
     print its own usage-style rejection message, matching how the
     ``"us"``/``"crypto"`` branches already handle an invalid symbol.
