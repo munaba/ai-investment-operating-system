@@ -53,6 +53,36 @@ def test_chat_words_never_switch_away_from_the_chosen_provider() -> None:
     assert "CHART READER None" in result.stdout  # it sends chart images to Gemini
 
 
+# --- log ---------------------------------------------------------------------
+
+def test_all_loggers_share_one_log_file_so_it_can_rotate(tmp_path) -> None:
+    code = (
+        "import Core.logger as L\n"
+        "L._MAX_BYTES = 2000\n"
+        "a, b = L.get_logger('a'), L.get_logger('b')\n"
+        "for i in range(60): a.debug('x' * 40); b.info('y' * 40)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, timeout=60,
+                            check=True, env={**os.environ, "PYTHONPATH": str(_REPO)})
+    assert (tmp_path / "logs" / "app.log").stat().st_size <= 2000
+    assert (tmp_path / "logs" / "app.log.1").exists()
+    assert "DEBUG" in (tmp_path / "logs" / "app.log.1").read_text(encoding="utf-8")
+    assert "DEBUG" not in result.stdout and "INFO" in result.stdout
+
+
+def test_a_reported_error_shows_its_traceback_only_in_the_file(tmp_path) -> None:
+    code = (
+        "import Core.logger as L\n"
+        "for name in ('__main__', 'other'):\n"
+        "    try: raise ValueError('boom ' + name)\n"
+        "    except ValueError: L.get_logger(name).error('failed', exc_info=True)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, timeout=60,
+                            check=True, env={**os.environ, "PYTHONPATH": str(_REPO)})
+    assert "boom __main__" not in result.stdout and "boom other" in result.stdout
+    assert "boom __main__" in (tmp_path / "logs" / "app.log").read_text(encoding="utf-8")
+
+
 # --- paper trading -----------------------------------------------------------
 
 def test_paper_order_waits_for_another_writer(app, tmp_path) -> None:
