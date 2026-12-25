@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import json
 import math
-import os
 import re
 import shutil
 import sys
-import tempfile
 import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -15,47 +12,22 @@ from typing import TYPE_CHECKING, Optional
 if TYPE_CHECKING:
     from Services.decision_brief_service import RiskInputs
 
-from Business.factor_model import IDX
-from Business.forex_pip_policy import SUPPORTED_PIP_VALUE_PAIRS, _normalize_pair
+from Business.execution_policy_config import load_execution_policy
 from Business.notification_event import NotificationEvent
 from Business.report_service import Report
-from Business.us_market_policy import is_valid_us_symbol
 from Core.bootstrap import (
-    DEFAULT_CRYPTO_ACCOUNT_ID,
-    DEFAULT_FOREX_ACCOUNT_ID,
     DEFAULT_PAPER_ACCOUNT_ID,
-    DEFAULT_US_ACCOUNT_ID,
 )
 from Core.composition_root import build_application
 from Core.config import config
 from Core.doctor import run_doctor_command
 from Core.exceptions import RepositoryError, ValidationError
 from Core.init_command import run_init
-from Core.init_crypto_command import run_init_crypto
-from Core.init_forex_command import run_init_forex
-from Core.init_us_command import run_init_us
 from Core.logger import get_logger
-from Core.market_config import is_crypto_symbol
-from Core.startup_validation import validate_runtime_environment
-from Core.request_defaults import DEFAULT_INTERVAL, DEFAULT_MAX_NEWS, DEFAULT_PERIOD
-from Orchestration.autonomous_agent import AutonomousAgentStatus
-from Orchestration.autonomous_host import AutonomousHost
 from Database.backup import create_backup, prune_backups, verify_backup
 from Database.database_config import DatabaseConfig
 from Database.models import RankingSnapshot
-from Orchestration.autonomous_agent import AutonomousAgentError
-from Orchestration.memory import LessonRecord
-from Orchestration.memory import MemoryError as PreferenceMemoryError
-from Orchestration.memory import PreferenceRecord
-from Orchestration.memory import PreviousDecisionRecord
-from Orchestration.memory import StrategyNoteRecord
-from Orchestration.planner import Goal
-from Orchestration.runtime_analysis_pipeline import VISION_CHART_PATH_METADATA_KEY
 from Orchestration.tool_context import ToolContext
-from Repository.persistence.journal_repository import JournalRepository
-from Repository.persistence.performance_repository import PerformanceRepository
-from Services.metadata_keys import MetadataKeys
-from Services.service_context import ServiceContext
 
 logger = get_logger(__name__)
 
@@ -68,65 +40,6 @@ logger = get_logger(__name__)
 #: gate 4 "symbol valid"/structural checks inside ``submit_order()``).
 _PAPER_BUY = "BUY"
 _PAPER_SELL = "SELL"
-
-
-def _build_autonomous_metadata(ticker: str) -> dict:
-    """Same metadata shape StockAgent._run_service_pipeline already seeds
-    for its Stage L12 (RuntimeAnalysisPipeline) path: ticker/period/
-    interval/max_news, plus the shared chart-path bridge the vision step
-    reads afterwards. Reused as-is here, not reimplemented differently.
-    """
-    chart_path = tempfile.NamedTemporaryFile(
-        prefix="chart_", suffix=".png", delete=False
-    ).name
-    return {
-        MetadataKeys.TICKER: ticker,
-        MetadataKeys.PERIOD: DEFAULT_PERIOD,
-        MetadataKeys.INTERVAL: DEFAULT_INTERVAL,
-        MetadataKeys.MAX_NEWS: DEFAULT_MAX_NEWS,
-        MetadataKeys.IMAGE_PATH: chart_path,
-        VISION_CHART_PATH_METADATA_KEY: chart_path,
-    }
-
-
-def _run_autonomous(app, ticker: str, iterations: int) -> None:
-    """Production runtime caller for AutonomousAgent (Phase 22).
-
-    Builds one Goal + one ServiceContext for ``ticker``, hands the Goal
-    to the already-injected GoalPlanner via ``plan_goal()``, then drives
-    ``iterations`` real cycles through ``app.autonomous_agent.run()`` --
-    the same singleton ApplicationGraph already builds and wires with
-    RuntimeAnalysisPipeline/GoalPlanner/the ten L18-L27 stages. No new
-    component is constructed here; this only calls what already exists.
-    """
-    ticker = ticker.upper()
-    metadata = _build_autonomous_metadata(ticker)
-    context = ServiceContext(
-        agent_name=app.agent_name,
-        provider_name=app.provider_name,
-        request_id=str(uuid.uuid4()),
-        user_input=f"autonomous analysis: {ticker}",
-        conversation_history=[],
-        metadata=metadata,
-    )
-    agent = app.autonomous_agent
-
-    try:
-        agent.set_goal(Goal(metadata=metadata))
-        plan = agent.plan_goal()
-        print(f"[auto] GoalPlanner built a {len(plan.steps)}-step plan for {ticker}")
-    except AutonomousAgentError as exc:
-        print(f"[auto] goal/plan step skipped: {exc}")
-
-    try:
-        results = agent.run(context, max_iterations=iterations)
-    except AutonomousAgentError as exc:
-        print(f"[auto] run stopped: {exc}")
-        return
-
-    for result in results:
-        state = "ok" if result.success else "FAILED"
-        print(f"[auto] cycle {result.iteration}: {state} at {result.timestamp}")
 
 
 def _print_manual_scan_report(report: Report) -> None:
@@ -194,7 +107,6 @@ def _print_scan_snapshot_rows(app, generated_at: str) -> None:
     """
     rows = app.snapshot_repository.list_by_scan_time(generated_at)
     if not rows:
-        print("No symbols found.")
         return
 
     print(f"Scan snapshot -- generated_at: {generated_at}")
@@ -221,31 +133,6 @@ def _print_scan_snapshot_rows(app, generated_at: str) -> None:
                 f"evidence={row.evidence_summary!r}"
             )
     print()
-
-
-def _run_manual_scan(app) -> None:
-    """Manual scan command entry point (Sprint 5 STEP 7).
-
-    Does exactly three things, in exactly this order (LOCKED DECISION 2):
-
-        1. ``generated_at`` is created here, at the moment this command
-           runs (LOCKED DECISION 3 -- ``ManualScanService`` never
-           generates its own timestamp, see its own docstring).
-        2. ``app.manual_scan_service.run_scan(generated_at)`` -- the
-           one and only call into the Sprint 5 pipeline (LOCKED
-           DECISION 1: never ``WatchlistScanner``/``RankingEngine``/
-           ``RecommendationService``/``ReportService``/
-           ``SnapshotRepository`` directly).
-        3. The returned ``Report`` is printed via
-           ``_print_manual_scan_report``.
-
-    No ``try``/``except`` here (LOCKED DECISION 7): any exception
-    ``ManualScanService.run_scan()`` raises propagates unchanged, with
-    no wrapper and no custom error type.
-    """
-    generated_at = datetime.now(timezone.utc).isoformat()
-    report = app.manual_scan_service.run_scan(generated_at)
-    _print_manual_scan_report(report)
 
 
 def _run_watchlist_add(app, tickers: list[str]) -> int:
@@ -440,416 +327,15 @@ def _run_watchlist_command(app, argv: list[str]) -> int:
     return 1
 
 
-def _run_preference_set(app, argv: list[str]) -> int:
-    """``python main.py preference set KEY VALUE``.
-
-    Activation 12, Phase 3. Stores one non-financial user preference as a
-    fresh :class:`~Orchestration.memory.PreferenceRecord`, added to the
-    existing, unmodified ``app.memory_store`` -- the same ``MemoryStore``
-    instance the ApplicationGraph already built and wires into the
-    observation/reflection path. No second store is constructed here.
-
-    ``MemoryStore.add()`` is append-only and keyed by each record's own
-    fresh ``record_id`` (see ``Orchestration.memory.MemoryStore.add``) --
-    it has no notion of replacing an existing value for a given ``key``.
-    So "set" is honest about that actual store contract: setting the same
-    key again does not overwrite the prior record, it adds a new one:
-    ``_run_preference_get``/``_run_preference_list`` below resolve that by
-    reading the most recently added record for a given key.
-    """
-    if len(argv) < 2:
-        print("Usage: python main.py preference set KEY VALUE")
-        return 1
-    key, value = argv[0], argv[1]
-    try:
-        record = PreferenceRecord(key=key, value=value, source="cli")
-    except PreferenceMemoryError as exc:
-        print(f"Invalid preference: {exc}")
-        return 1
-    app.memory_store.add(record)
-    print(f"Preference set: {key} = {value}")
-    return 0
-
-
-def _run_preference_get(app, argv: list[str]) -> int:
-    """``python main.py preference get KEY``.
-
-    Activation 12, Phase 3. Reads back from the same ``app.memory_store``
-    ``_run_preference_set`` just wrote to, within the same running
-    application -- no separate lookup path, no persistence across
-    restarts. Since ``MemoryStore`` never dedupes by ``key`` (see
-    ``_run_preference_set``), this scans ``memory_store.list()`` (already
-    a fresh, insertion-ordered tuple per that method's own contract) for
-    every ``PreferenceRecord`` matching ``key`` and reports the most
-    recently added one.
-    """
-    if not argv:
-        print("Usage: python main.py preference get KEY")
-        return 1
-    key = argv[0]
-    matches = [
-        record
-        for record in app.memory_store.list()
-        if isinstance(record, PreferenceRecord) and record.key == key
-    ]
-    if not matches:
-        print(f"No preference set for '{key}'.")
-        return 1
-    print(f"{key} = {matches[-1].value}")
-    return 0
-
-
-def _run_preference_list(app) -> int:
-    """``python main.py preference list``.
-
-    Activation 12, Phase 3. Lists every ``PreferenceRecord`` currently in
-    ``app.memory_store``, in insertion order, alongside any
-    observation-derived ``MemoryRecord`` entries the same store may also
-    hold (those are simply skipped here via the ``isinstance`` check --
-    this command never touches or reports on them).
-    """
-    records = [
-        record
-        for record in app.memory_store.list()
-        if isinstance(record, PreferenceRecord)
-    ]
-    if not records:
-        print("No preferences set.")
-        return 0
-    print(f"Preferences ({len(records)}):")
-    for record in records:
-        print(f"  {record.key} = {record.value}")
-    return 0
-
-
-def _run_preference_command(app, argv: list[str]) -> int:
-    """``python main.py preference <set|get|list> ...``.
-
-    Activation 12, Phase 3. Dispatch shell mirroring
-    ``_run_watchlist_command`` immediately above -- same argv-slicing
-    style, same "print usage and return 1" behavior on missing/unknown
-    input.
-    """
-    if not argv:
-        print("Usage: python main.py preference <set|get|list> [KEY] [VALUE]")
-        return 1
-    subcommand, rest = argv[0], argv[1:]
-    if subcommand == "set":
-        return _run_preference_set(app, rest)
-    if subcommand == "get":
-        return _run_preference_get(app, rest)
-    if subcommand == "list":
-        return _run_preference_list(app)
-    print(f"Unknown preference subcommand: {subcommand!r} (expected 'set', 'get', or 'list')")
-    return 1
-
-
-def _run_strategy_note_add(app, argv: list[str]) -> int:
-    """``python main.py strategy-note add TEXT...``.
-
-    Activation 12 Memory -- Strategy Notes CLI. Joins every remaining
-    argv token into one free-text note, stores it as a fresh
-    :class:`~Orchestration.memory.StrategyNoteRecord` (``source="cli"``),
-    added to the existing, unmodified ``app.memory_store`` -- the same
-    ``MemoryStore`` instance the ApplicationGraph already built. No
-    second store is constructed here, mirroring
-    ``_run_preference_set`` immediately above.
-
-    ``StrategyNoteRecord.__post_init__`` is the sole validator/
-    normalizer for ``text`` (strips whitespace, rejects empty) -- this
-    function does not duplicate that logic, it only catches the
-    resulting ``MemoryError`` (imported here as ``PreferenceMemoryError``,
-    the same exception type ``_run_preference_set`` already catches) and
-    prints a clean one-line error instead of a raw traceback.
-    """
-    text = " ".join(argv).strip()
-    try:
-        record = StrategyNoteRecord(text=text, source="cli")
-    except PreferenceMemoryError as exc:
-        print(f"Invalid strategy note: {exc}")
-        return 1
-    app.memory_store.add(record)
-    print(f"Strategy note added: {record.text}")
-    return 0
-
-
-def _run_strategy_note_list(app) -> int:
-    """``python main.py strategy-note list``.
-
-    Activation 12 Memory -- Strategy Notes CLI. Lists every
-    ``StrategyNoteRecord`` currently in ``app.memory_store``, in the
-    exact insertion order ``MemoryStore.list()`` returns (never
-    reversed or sorted here) -- mirroring ``_run_preference_list``
-    immediately above. Any other record kind the same store may also
-    hold (``MemoryRecord``, ``PreferenceRecord``) is simply skipped via
-    the ``isinstance`` check -- this command never touches or reports
-    on them.
-    """
-    records = [
-        record
-        for record in app.memory_store.list()
-        if isinstance(record, StrategyNoteRecord)
-    ]
-    print(f"Strategy Notes ({len(records)}):")
-    for index, record in enumerate(records, start=1):
-        print(f"  {index}. {record.text}")
-    return 0
-
-
-def _run_strategy_note_command(app, argv: list[str]) -> int:
-    """``python main.py strategy-note <add|list> ...``.
-
-    Activation 12 Memory -- Strategy Notes CLI. Dispatch shell
-    mirroring ``_run_preference_command`` immediately above -- same
-    argv-slicing style, same "print usage and return 1" behavior on
-    missing/unknown input.
-    """
-    if not argv:
-        print("Usage: python main.py strategy-note <add|list> [TEXT ...]")
-        return 1
-    subcommand, rest = argv[0], argv[1:]
-    if subcommand == "add":
-        return _run_strategy_note_add(app, rest)
-    if subcommand == "list":
-        return _run_strategy_note_list(app)
-    print(f"Unknown strategy-note subcommand: {subcommand!r} (expected 'add' or 'list')")
-    return 1
-
-
-def _run_previous_decision_add(app, argv: list[str]) -> int:
-    """``python main.py previous-decision add DECISION RATIONALE...``.
-
-    Activation 12 Memory -- Previous Decisions CLI. The first argv token
-    is the ``decision``; every remaining token is joined with a single
-    space into the free-text ``rationale``, exactly mirroring how
-    ``_run_strategy_note_add`` joins its free-text ``text`` argv. Stores
-    a fresh :class:`~Orchestration.memory.PreviousDecisionRecord`
-    (``source="cli"``, ``reference_id=None``), added to the existing,
-    unmodified ``app.memory_store`` -- the same ``MemoryStore`` instance
-    the ApplicationGraph already built. No second store is constructed
-    here, mirroring ``_run_strategy_note_add``/``_run_preference_set``
-    immediately above.
-
-    ``PreviousDecisionRecord.__post_init__`` is the sole validator/
-    normalizer for ``decision`` and ``rationale`` (strips whitespace,
-    rejects empty) -- this function does not duplicate that logic, it
-    only catches the resulting ``MemoryError`` (imported here as
-    ``PreferenceMemoryError``, the same exception type
-    ``_run_strategy_note_add``/``_run_preference_set`` already catch)
-    and prints a clean one-line error instead of a raw traceback.
-    """
-    if len(argv) < 2:
-        print("Usage: python main.py previous-decision add DECISION RATIONALE...")
-        return 1
-    decision = argv[0]
-    rationale = " ".join(argv[1:]).strip()
-    try:
-        record = PreviousDecisionRecord(
-            decision=decision,
-            rationale=rationale,
-            source="cli",
-            reference_id=None,
-        )
-    except PreferenceMemoryError as exc:
-        print(f"Invalid previous decision: {exc}")
-        return 1
-    app.memory_store.add(record)
-    print(f"Previous decision added: {record.decision} | {record.rationale}")
-    return 0
-
-
-def _run_previous_decision_list(app) -> int:
-    """``python main.py previous-decision list``.
-
-    Activation 12 Memory -- Previous Decisions CLI. Lists every
-    ``PreviousDecisionRecord`` currently in ``app.memory_store``, in the
-    exact insertion order ``MemoryStore.list()`` returns (never
-    reversed or sorted here) -- mirroring ``_run_strategy_note_list``
-    immediately above. Any other record kind the same store may also
-    hold (``MemoryRecord``, ``PreferenceRecord``, ``StrategyNoteRecord``)
-    is simply skipped via the ``isinstance`` check -- this command never
-    touches or reports on them. Only fields actually present on
-    ``PreviousDecisionRecord`` (``decision``, ``rationale``) are
-    displayed -- no approval status, trade outcome, account state,
-    performance, or order status is fabricated.
-    """
-    records = [
-        record
-        for record in app.memory_store.list()
-        if isinstance(record, PreviousDecisionRecord)
-    ]
-    print(f"Previous Decisions ({len(records)}):")
-    for index, record in enumerate(records, start=1):
-        print(f"  {index}. decision={record.decision} | rationale={record.rationale}")
-    return 0
-
-
-def _run_previous_decision_command(app, argv: list[str]) -> int:
-    """``python main.py previous-decision <add|list> ...``.
-
-    Activation 12 Memory -- Previous Decisions CLI. Dispatch shell
-    mirroring ``_run_strategy_note_command`` immediately above -- same
-    argv-slicing style, same "print usage and return 1" behavior on
-    missing/unknown input.
-    """
-    if not argv:
-        print("Usage: python main.py previous-decision <add|list> [DECISION] [RATIONALE ...]")
-        return 1
-    subcommand, rest = argv[0], argv[1:]
-    if subcommand == "add":
-        return _run_previous_decision_add(app, rest)
-    if subcommand == "list":
-        return _run_previous_decision_list(app)
-    print(f"Unknown previous-decision subcommand: {subcommand!r} (expected 'add' or 'list')")
-    return 1
-
-
-def _run_lesson_add(app, argv: list[str]) -> int:
-    """``python main.py lesson add TEXT...``.
-
-    Activation 12 Memory -- Lessons From Failed Trades CLI. Joins every
-    remaining argv token into one free-text lesson, stores it as a
-    fresh :class:`~Orchestration.memory.LessonRecord` (``source="cli"``,
-    ``reference_id=None``), added to the existing, unmodified
-    ``app.memory_store`` -- the same ``MemoryStore`` instance the
-    ApplicationGraph already built. No second store is constructed
-    here, mirroring ``_run_strategy_note_add``/``_run_preference_set``
-    immediately above.
-
-    ``LessonRecord.__post_init__`` is the sole validator/normalizer for
-    ``text`` (strips whitespace, rejects empty) -- this function does
-    not duplicate that logic, it only catches the resulting
-    ``MemoryError`` (imported here as ``PreferenceMemoryError``, the
-    same exception type ``_run_strategy_note_add``/
-    ``_run_preference_set`` already catch) and prints a clean one-line
-    error instead of a raw traceback.
-
-    This is a user-authored passive memory command only: it performs
-    no database lookup, no automatic failed-trade classification, and
-    no ``reference_id`` inference. The lesson is exactly the text the
-    caller typed.
-    """
-    text = " ".join(argv).strip()
-    try:
-        record = LessonRecord(text=text, source="cli", reference_id=None)
-    except PreferenceMemoryError as exc:
-        print(f"Invalid lesson: {exc}")
-        return 1
-    app.memory_store.add(record)
-    print(f"Lesson added: {record.text}")
-    return 0
-
-
-def _run_lesson_list(app) -> int:
-    """``python main.py lesson list``.
-
-    Activation 12 Memory -- Lessons From Failed Trades CLI. Lists every
-    ``LessonRecord`` currently in ``app.memory_store``, in the exact
-    insertion order ``MemoryStore.list()`` returns (never reversed or
-    sorted here) -- mirroring ``_run_strategy_note_list``/
-    ``_run_previous_decision_list`` immediately above. Any other record
-    kind the same store may also hold (``MemoryRecord``,
-    ``PreferenceRecord``, ``StrategyNoteRecord``,
-    ``PreviousDecisionRecord``) is simply skipped via the ``isinstance``
-    check -- this command never touches or reports on them. Only the
-    field actually present on ``LessonRecord`` (``text``) is displayed
-    -- no P/L, failure rate, order status, rejection reason, trade
-    details, account state, or portfolio state is fabricated.
-    """
-    records = [
-        record
-        for record in app.memory_store.list()
-        if isinstance(record, LessonRecord)
-    ]
-    print(f"Lessons ({len(records)}):")
-    for index, record in enumerate(records, start=1):
-        print(f"  {index}. {record.text}")
-    return 0
-
-
-def _run_lesson_command(app, argv: list[str]) -> int:
-    """``python main.py lesson <add|list> ...``.
-
-    Activation 12 Memory -- Lessons From Failed Trades CLI. Dispatch
-    shell mirroring ``_run_strategy_note_command`` immediately above --
-    same argv-slicing style, same "print usage and return 1" behavior
-    on missing/unknown input.
-    """
-    if not argv:
-        print("Usage: python main.py lesson <add|list> [TEXT ...]")
-        return 1
-    subcommand, rest = argv[0], argv[1:]
-    if subcommand == "add":
-        return _run_lesson_add(app, rest)
-    if subcommand == "list":
-        return _run_lesson_list(app)
-    print(f"Unknown lesson subcommand: {subcommand!r} (expected 'add' or 'list')")
-    return 1
-
-
 def _run_scan_command(app, argv: list[str]) -> int:
-    """``python main.py scan --market idx``.
-
-    ``--market`` is required and, for this Section 2.8 scope, only
-    ``idx`` is a recognized value (this project's ``ManualScanService``
-    pipeline has no other market's data source wired). Any other or
-    missing ``--market`` value is rejected before the scan runs -- the
-    real Sprint 5 pipeline is never invoked with an unsupported market.
-
-    On a recognized ``--market idx``, runs the exact same production
-    call ``_run_manual_scan()`` already uses
-    (``app.manual_scan_service.run_scan(generated_at)``), then also
-    prints the persisted per-ticker snapshot rows (including any
-    ``DATA_ERROR`` ticker) via ``_print_scan_snapshot_rows``.
-    """
-    options = _strict_options(argv, "--market")
-    if not options:
-        print("Usage: python main.py scan --market idx|us|forex")
+    """``python main.py scan``: rank the watchlist with the retired v1 rules.
+    ``paper buy`` needs such a scan result as evidence."""
+    if argv:
+        print(f"Unknown scan argument(s): {argv!r}. Usage: python main.py scan")
         return 1
-    market = options["--market"]
-    normalized_market = market.lower()
-    if normalized_market not in ("idx", "us", "forex"):
-        print(f"Unsupported market: {market!r} (supported: 'idx', 'us', 'forex')")
-        return 1
-
-    # Activation 9.2: previously ``--market`` was validated but never
-    # actually applied -- the scan always ran under whatever
-    # ``AIOS_MARKET`` happened to already be set to in the process
-    # environment (defaulting to "idx"), so ``scan --market us`` and
-    # ``scan --market idx`` produced identical provider-symbol
-    # resolution (Core.market_config.resolve_provider_symbol, read by
-    # Orchestration.market_price_tool/market_fundamental_tool/
-    # market_news_tool). Setting it here, for the duration of this
-    # one scan call only, is the actual wiring: a US scan now resolves
-    # bare tickers (no ".JK" suffix) the same way ``resolve_
-    # provider_symbol`` already does for AIOS_MARKET=us. Restored in
-    # ``finally`` so this command never leaves a process-wide side
-    # effect behind for whatever runs next -- IDX's own
-    # ``scan --market idx`` behavior is unchanged (still resolves to
-    # the "idx" branch, same as when this variable was never touched).
-    if normalized_market != "idx":
-        # There is one watchlist and one scan history. BBCA is also a US ticker
-        # (of a different company), so its row would be stored as Bank BCA.
-        idx_stocks = sorted(set(app.watchlist_repository.list_all()) & set(IDX.universe))
-        if idx_stocks:
-            print(
-                f"The watchlist holds IDX stocks ({', '.join(idx_stocks)}). A {normalized_market} scan would look up "
-                "other companies with the same code and store them in the IDX history. Not scanned."
-            )
-            return 1
-
-    previous_market = os.environ.get("AIOS_MARKET")
-    os.environ["AIOS_MARKET"] = normalized_market
-    try:
-        generated_at = datetime.now(timezone.utc).isoformat()
-        report = app.manual_scan_service.run_scan(generated_at)
-        _print_manual_scan_report(report)
-        _print_scan_snapshot_rows(app, generated_at)
-    finally:
-        if previous_market is None:
-            os.environ.pop("AIOS_MARKET", None)
-        else:
-            os.environ["AIOS_MARKET"] = previous_market
+    generated_at = datetime.now(timezone.utc).isoformat()
+    _print_manual_scan_report(app.manual_scan_service.run_scan(generated_at))
+    _print_scan_snapshot_rows(app, generated_at)
     return 0
 
 
@@ -1766,200 +1252,6 @@ def _run_report_command(app, argv: list[str]) -> int:
     return 1
 
 
-class _ReadOnlySchedulerJobAgent:
-    """Activation 12 Scheduler, atomic step 1 -- the minimal, additive
-    adapter needed to let ``AutonomousScheduler.schedule()``/
-    ``AutonomousHost.start_all()`` accept one of the three already-
-    existing, already-production-proven read-only capabilities (scan,
-    performance report, data health check) as a queued job.
-
-    ``AutonomousScheduler.schedule()`` and ``AutonomousHost.start_all()``
-    both require, by duck typing only, that every "agent" passed to
-    them be non-None and expose a callable ``run(context, iterations)``
-    and a ``status`` attribute -- the exact same shape a real
-    ``Orchestration.autonomous_agent.AutonomousAgent`` already has.
-    This class exposes exactly those two things and nothing else: it
-    is NOT an ``AutonomousAgent`` (never constructed as one, never
-    isinstance-checked as one by anything downstream -- both
-    ``schedule()``/``start_all()`` check shape, not type), never talks
-    to ``RuntimeAnalysisPipeline``/``GoalPlanner``/``Runtime``, and
-    never mutates ``Order``/``Trade``/``Account``/``Position`` state --
-    it only ever calls the one zero-argument, already-existing,
-    already-read-only callable it was constructed with (one of
-    ``manual_scan_service.run_scan``, ``performance_summary_production_
-    service.get_performance_summary``, or ``run_doctor_command``, each
-    wrapped by the three small module-level closures immediately
-    below), and returns whatever that callable returns.
-
-    ``status`` is set once, at construction, to
-    ``AutonomousAgentStatus.IDLE`` (Activation 2/Sprint 1's real,
-    unmodified enum) purely so a real ``AutonomousHost.start()``'s own
-    ``agent.status is AutonomousAgentStatus.STOPPED``/``...ERROR``
-    guard reads a legitimate value from this codebase's own vocabulary
-    -- this class never transitions ``status`` itself (there is no
-    lifecycle here to model: each job is exactly one call, then done).
-
-    ``context``/``iterations`` (``run()``'s own two parameters, forced
-    on this class by the shape ``AutonomousHost.start_all()`` already
-    requires of every agent it drives) carry no meaning for a one-shot,
-    read-only job and are therefore accepted but never read here --
-    the wrapped action already knows everything it needs (the already-
-    built production ``app`` singletons it closed over when the caller
-    constructed this instance's action).
-    """
-
-    def __init__(self, action):
-        self._action = action
-        self.status = AutonomousAgentStatus.IDLE
-
-    def run(self, context, iterations):
-        return (self._action(),)
-
-
-def _scheduler_scan_job(app):
-    """Activation 12 Scheduler job 1 -- morning scan.
-
-    Reuses ``app.manual_scan_service.run_scan()`` and
-    ``_print_manual_scan_report`` exactly as ``_run_manual_scan()``
-    already does for ``python main.py scan`` -- no new scan
-    implementation, no time-of-day/"morning" gating (LOCKED scope for
-    this atomic step: "morning scan" means this existing scan
-    capability is available as a scheduler job, not that a clock
-    condition is enforced). ``generated_at`` is created here, at call
-    time, exactly as ``_run_manual_scan()`` already does -- never
-    generated inside ``ManualScanService`` itself.
-    """
-    generated_at = datetime.now(timezone.utc).isoformat()
-    report = app.manual_scan_service.run_scan(generated_at)
-    _print_manual_scan_report(report)
-    return report
-
-
-def _scheduler_performance_job(app):
-    """Activation 12 Scheduler job 2 -- performance report.
-
-    Reuses ``app.performance_summary_production_service.
-    get_performance_summary()`` and ``_print_performance_summary``
-    exactly as ``_run_report_performance()`` already does for
-    ``python main.py report performance`` -- no new performance
-    engine, no new formula. Read-only, for the same default paper
-    account (``DEFAULT_PAPER_ACCOUNT_ID``) every other one-shot
-    command in this module already reads.
-    """
-    performance = app.performance_summary_production_service.get_performance_summary(
-        DEFAULT_PAPER_ACCOUNT_ID
-    )
-    _print_performance_summary(performance)
-    return performance
-
-
-def _scheduler_market_close_recap_job(app):
-    """Activation 12 Scheduler job 4 -- market-close recap.
-
-    Builds a read-only close recap from the two already-existing production
-    capabilities used elsewhere in the CLI: the current scan and the
-    account-scoped performance summary. This deliberately does NOT call the
-    daily-report notification pipeline, because scheduler tick must remain
-    usable without Telegram credentials and must not introduce an external
-    side effect merely to expose a recap capability. No new formula, ranking,
-    notification channel, or financial mutation is introduced here.
-    """
-    generated_at = datetime.now(timezone.utc).isoformat()
-    report = app.manual_scan_service.run_scan(generated_at)
-    _print_manual_scan_report(report)
-    performance = app.performance_summary_production_service.get_performance_summary(
-        DEFAULT_PAPER_ACCOUNT_ID
-    )
-    _print_performance_summary(performance)
-    print("MARKET CLOSE RECAP")
-    print("  scan: completed")
-    print("  performance: completed")
-    return {"report": report, "performance": performance}
-
-
-def _scheduler_health_job(app):
-    """Activation 12 Scheduler job 3 -- data health check.
-
-    Reuses ``Core.doctor.run_doctor_command()`` exactly as ``python
-    main.py doctor`` already does -- same function, same read-only
-    diagnostic, same printed output. Not the broader Activation 12
-    Self-Diagnostic requirement (a separate, not-yet-audited item);
-    this is only the smallest existing read-only health-check path
-    the Scheduler audit identified. ``app`` is accepted only for a
-    uniform job-callable signature with the other two jobs above --
-    ``run_doctor_command()`` itself needs no ``app`` argument (it
-    reads global config/env directly, exactly as the CLI ``doctor``
-    dispatch already does).
-    """
-    return run_doctor_command()
-
-
-def _run_scheduler_tick_command(app, argv: list[str]) -> int:
-    """``python main.py scheduler tick`` (Activation 12 Scheduler,
-    atomic step 1 -- manual trigger only).
-
-    Intentionally the only ``scheduler`` subcommand added in this
-    step (no ``run``/``start``/``stop``/``daemon``/``cron``/
-    ``schedule`` -- LOCKED scope). Proves the chain "production graph
-    -> scheduler -> schedule() -> tick() -> existing read-only
-    capability" end to end, without adding any background scheduling
-    or autonomous execution:
-
-        1. Builds one ``AutonomousHost()`` (stateless, no constructor
-           arguments -- the same class ``AutonomousScheduler.tick()``
-           already delegates every queued job's execution to via
-           ``host.start_all()``; a fresh instance here is exactly as
-           valid as any other, since ``AutonomousHost`` holds no
-           state of its own).
-        2. Schedules exactly four jobs on ``app.scheduler`` -- the
-           one, already-constructed, production
-           ``AutonomousScheduler`` singleton this graph exposes
-           (never a second, independently constructed scheduler) --
-           via its real, unmodified ``schedule()`` method, each
-           wrapping one of the three read-only job closures above in
-           a ``_ReadOnlySchedulerJobAgent``.
-        3. Calls ``app.scheduler.tick()`` -- its real, unmodified
-           ``tick()`` method -- exactly once, which drains and runs
-           all three jobs in FIFO order, exactly in the order they
-           were scheduled immediately above (scan, then performance,
-           then data health check).
-
-    Every job is a plain, synchronous, in-process call -- no thread,
-    no asyncio, no cron, no persistence of any kind is introduced.
-    None of the three read-only jobs constructs an ``Order``,
-    ``Trade``, mutates an ``Account``/``Position``, or references
-    ``PaperTradingEngine``/``ExecutionService``/any broker adapter --
-    each is exactly the same call the existing manual CLI command for
-    that capability already makes.
-
-    The market-close recap reuses the existing
-    ``DailyReportOrchestrator``. It is still a synchronous manual
-    ``tick`` job: no clock gating, background daemon, or persistent
-    scheduler state is introduced.
-    """
-    if not argv or argv[0] != "tick":
-        print("Usage: python main.py scheduler tick")
-        return 1
-    if argv[1:]:
-        print(f"Unknown tick argument(s): {argv[1:]!r}. Usage: python main.py scheduler tick")
-        return 1
-
-    host = AutonomousHost()
-    context = object()
-    jobs = (
-        _ReadOnlySchedulerJobAgent(lambda: _scheduler_scan_job(app)),
-        _ReadOnlySchedulerJobAgent(lambda: _scheduler_performance_job(app)),
-        _ReadOnlySchedulerJobAgent(lambda: _scheduler_health_job(app)),
-        _ReadOnlySchedulerJobAgent(lambda: _scheduler_market_close_recap_job(app)),
-    )
-    for job_agent in jobs:
-        app.scheduler.schedule(host, [job_agent], context, 1)
-
-    results = app.scheduler.tick()
-    print(f"scheduler tick: executed {len(results)} job(s)")
-    return 0
-
-
 def _print_scheduler_status_snapshot(snapshot) -> None:
     """Print one ``Services.health_audit_service.HealthSnapshot`` --
     verbatim field dump, no recomputation (mirrors that service's own
@@ -2049,22 +1341,19 @@ def _run_scheduler_command(app, argv: list[str]) -> int:
     """``python main.py scheduler <subcommand>`` (Activation 12
     Scheduler atomic step 1, extended by Phase D.1 CLI wiring).
 
-    ``tick`` runs the Activation 12 read-only jobs once, by hand;
-    ``idx-tick`` and ``status`` belong to the scheduled IDX task.
+    The two commands of the scheduled IDX task.
     """
     if not argv:
-        print("Usage: python main.py scheduler tick|idx-tick|status")
+        print("Usage: python main.py scheduler idx-tick|status")
         return 1
     subcommand = argv[0]
-    if subcommand == "tick":
-        return _run_scheduler_tick_command(app, argv)
     if subcommand == "idx-tick":
         return _run_scheduler_idx_tick_command(app, argv[1:])
     if subcommand == "status":
         return _run_scheduler_status_command(app, argv[1:])
     print(
         f"Unknown scheduler subcommand: {subcommand!r} "
-        "(expected 'tick', 'idx-tick', or 'status')"
+        "(expected 'idx-tick' or 'status')"
     )
     return 1
 
@@ -2197,121 +1486,6 @@ def _run_telegram_command(app, argv: list[str]) -> int:
     return 1
 
 
-def _run_decision_copilot_command(app, argv: list[str]) -> int:
-    """``python main.py decision-copilot <patterns|evidence> ...``
-    (Phase I Gate 3 -- "Decision Copilot CLI Bridge").
-
-    A thin, PURELY READ-ONLY front-end over the two capabilities already
-    built and committed in ``Orchestration.decision_copilot``
-    (``DecisionCopilotSkill``):
-
-    * ``patterns``  -> ``analyze_historical_patterns(account_id, since,
-      until)``  (Gate 1, commit ``0db6af3``/``71c8ae0``)
-    * ``evidence``  -> ``analyze_evidence_profile(since, until)``
-      (Gate 2, commit ``4c16621``)
-
-    This command adds NO analysis, NO aggregation, NO formula, and NO new
-    repository/model/service: it constructs the skill here in the command
-    handler -- deliberately NOT via the Composition Root or
-    ``SkillRegistry``, both of which remain untouched, keeping the
-    "never registered" boundary that Gate 1 and Gate 2 established.
-
-    Both repositories are constructed over this graph's single shared
-    ``app.database_manager`` (``ApplicationGraph.database_manager``,
-    ``Core/composition_root.py:404``) rather than over a second, freshly
-    built ``DatabaseManager`` -- honoring the "never a second
-    ``DatabaseManager``" convention the persistence layer documents
-    throughout ``composition_root.py``. Neither constructor opens a
-    connection; both only store the reference
-    (``base_persistence_repository.py:30-38``).
-
-    READ-ONLY GUARANTEE. The only data access reachable from this handler
-    is ``JournalRepository.list_all()`` and
-    ``PerformanceRepository.get_all_snapshots()`` -- two SELECT-only
-    methods. No write method (``.create``/``.save``/``.update``/``.delete``/
-    ``.record_outcome``/``.submit_order``) and no write-side service or
-    engine is imported or reachable from here, so there is no
-    apply/confirm/decide/submit flag to gate: none exists. ``account_id``
-    is REQUIRED for ``patterns`` (not defaulted) because Gate 1 validates
-    and echoes it while explicitly NOT using it to filter rows -- defaulting
-    it here would fabricate an account id the operator never asked for.
-
-    Output is two parts on stdout: a one-line ``STATUS: <value>`` glance
-    line, then the full payload as JSON (``sort_keys`` for diffable runs).
-    This is the ONLY JSON-printing command in ``main.py`` (all 31 others
-    print prose) -- a deliberate, scoped deviation, not a new convention.
-    """
-
-    def _usage() -> None:
-        print(
-            "Usage: python main.py decision-copilot <patterns|evidence> "
-            "[account_id] [since] [until]"
-        )
-        print(
-            "  patterns  analyze_historical_patterns(account_id, since, until) "
-            "-- all three required"
-        )
-        print(
-            "  evidence  analyze_evidence_profile(since, until) "
-            "-- both optional, no account_id"
-        )
-
-    if not argv:
-        _usage()
-        return 1
-
-    subcommand = argv[0]
-    if subcommand not in ("patterns", "evidence"):
-        print(
-            f"Unknown decision-copilot subcommand: {subcommand!r} "
-            "(expected 'patterns' or 'evidence')"
-        )
-        return 1
-
-    # Construct the skill here, not via the Composition Root: the skill is
-    # intentionally unregistered (Gate 1/Gate 2 boundary), so the CLI is
-    # its only production entry point.
-    #
-    # Imported locally (not at module scope) so the module-level import
-    # graph of main.py -- shared by all 19 other commands -- is unchanged
-    # by this addition; the skill module is only loaded when this command
-    # actually runs.
-    from Orchestration.decision_copilot import DecisionCopilotSkill
-
-    skill = DecisionCopilotSkill(
-        JournalRepository(app.database_manager),
-        PerformanceRepository(app.database_manager),
-    )
-
-    if subcommand == "patterns":
-        account_id = argv[1] if len(argv) > 1 else None
-        since = argv[2] if len(argv) > 2 else None
-        until = argv[3] if len(argv) > 3 else None
-        result = skill.analyze_historical_patterns(account_id, since, until)
-    else:
-        since = argv[1] if len(argv) > 1 else None
-        until = argv[2] if len(argv) > 2 else None
-        result = skill.analyze_evidence_profile(since, until)
-
-    status = "SUCCESS" if result.success else result.error
-    print(f"STATUS: {status}")
-    print(
-        json.dumps(
-            {
-                "command": subcommand,
-                "status": status,
-                "skill": "decision_copilot",
-                "read_only": True,
-                "output": result.output,
-            },
-            indent=2,
-            sort_keys=True,
-            default=str,
-        )
-    )
-    return 0 if result.success else 1
-
-
 def _latest_snapshot_for_symbol(app, symbol: str) -> Optional[RankingSnapshot]:
     """Read-only lookup of the most recent scan's ranking snapshot for
     ``symbol`` (Activation 4 Session 1).
@@ -2402,15 +1576,13 @@ def _print_recommendation(app, symbol: str, snapshot: Optional[RankingSnapshot])
     printed as ``N/A`` -- never invented (per audit STEP 1, section
     8).
     """
-    from Business.execution_policy_config import load_execution_policy
-
     symbol = symbol.upper()
     print(f"Recommendation -- {symbol}")
     print()
 
     if snapshot is None:
         print("No scan data found for this symbol.")
-        print("Run 'python main.py scan --market idx' first, then retry.")
+        print("Run 'python main.py scan' first, then retry.")
         return
 
     if snapshot.status == "error":
@@ -2420,15 +1592,7 @@ def _print_recommendation(app, symbol: str, snapshot: Optional[RankingSnapshot])
         return
 
     execution_policy = load_execution_policy()
-    # Activation 9.2: this lookup used to check only the default IDR
-    # 'paper' account, so a US symbol's open position (held in
-    # 'us-usd') always displayed as "no position" here even when one
-    # existed. Additive fallback only -- IDX's own lookup (checked
-    # first, unchanged) is never skipped or reordered; this only adds
-    # a second lookup when the first finds nothing.
     position = app.position_repository.get_open_position(DEFAULT_PAPER_ACCOUNT_ID, symbol)
-    if position is None:
-        position = app.position_repository.get_open_position(DEFAULT_US_ACCOUNT_ID, symbol)
     stop_loss = position.stop_loss if position is not None and position.stop_loss is not None else "N/A"
     take_profit = position.take_profit if position is not None and position.take_profit is not None else "N/A"
 
@@ -3150,174 +2314,6 @@ def _run_post_trade_snapshot_and_reconciliation(app, account_id: str) -> int:
     return 0
 
 
-def _parse_symbol_and_flag(argv: list[str], flag: str) -> tuple[Optional[str], Optional[str]]:
-    """Parse ``SYMBOL --FLAG VALUE`` in either order (Activation 4
-    Session 1). Purely argv parsing -- mirrors the small inline
-    ``--market``-parsing loop ``_run_scan_command`` already uses
-    above, generalized to one positional + one named flag so
-    ``_run_paper_buy_command``/``_run_paper_sell_command`` do not each
-    duplicate it.
-    """
-    symbol: Optional[str] = None
-    value: Optional[str] = None
-    i = 0
-    while i < len(argv):
-        if argv[i] == flag and i + 1 < len(argv):
-            value = argv[i + 1]
-            i += 2
-        elif not argv[i].startswith("--"):
-            symbol = argv[i]
-            i += 1
-        else:
-            i += 1
-    return symbol, value
-
-
-def _resolve_account_id_for_symbol(symbol: str) -> str:
-    """Resolve which paper account a ``paper buy``/``paper sell`` order
-    for ``symbol`` belongs to (Activation 7 Crypto Validation
-    Profile).
-
-    Uses the shared, LOCKED ``Core.market_config.is_crypto_symbol()``
-    allowlist -- the same recognizer ``MarketAnalysisSkill`` already
-    routes on -- so this CLI-layer resolution can never silently
-    disagree with the rest of the codebase about what counts as
-    "crypto". A recognized crypto symbol (``BTC-USD``/``ETH-USD``,
-    case-insensitive) resolves to ``DEFAULT_CRYPTO_ACCOUNT_ID``
-    (``"crypto-usd"``); everything else resolves to
-    ``DEFAULT_PAPER_ACCOUNT_ID`` (``"paper"``, the unchanged default
-    every pre-Activation-7 stock order already used). Read-only,
-    no I/O, never raises.
-    """
-    if is_crypto_symbol(symbol):
-        return DEFAULT_CRYPTO_ACCOUNT_ID
-    return DEFAULT_PAPER_ACCOUNT_ID
-
-
-def _normalized_forex_pair_or_none(symbol: str) -> Optional[str]:
-    """Return ``symbol`` normalized to canonical ``"BASE/QUOTE"`` form if,
-    and only if, it is one of the currently supported Forex pairs
-    (Activation 11.22).
-
-    Delegates entirely to the existing, LOCKED Forex pair-universe
-    source of truth -- ``Business.forex_pip_policy._normalize_pair``
-    (well-formedness + normalization) and ``...SUPPORTED_PIP_VALUE_PAIRS``
-    (the actual supported-pair allowlist, currently exactly
-    ``"EUR/USD"``/``"GBP/USD"``). No second pair list is introduced here. Never raises: a malformed
-    or unsupported pair simply returns ``None`` so the CLI layer can
-    print its own usage-style rejection message, matching how the
-    ``"us"``/``"crypto"`` branches already handle an invalid symbol.
-    """
-    try:
-        normalized = _normalize_pair(symbol)
-    except ValidationError:
-        return None
-    if normalized not in SUPPORTED_PIP_VALUE_PAIRS:
-        return None
-    return normalized
-
-
-def _parse_paper_order_args(
-    argv: list[str], value_flag: str
-) -> tuple[Optional[str], Optional[str], str, Optional[str], Optional[str]]:
-    """Parse ``SYMBOL --VALUE_FLAG X [--market idx|us] [--executed-at TS]
-    [--stop-loss PRICE]`` in any order (Activation 9.2; ``--executed-at``
-    added in Activation 9.4 Step 2; ``--stop-loss`` added in
-    Activation 11.23).
-
-    Generalizes ``_parse_symbol_and_flag`` with three more optional
-    named flags, ``--market``, ``--executed-at``, and ``--stop-loss``,
-    so ``paper buy``/``paper sell`` can be told which account/market
-    an order belongs to (the same explicit way ``scan --market
-    idx|us`` already is), optionally a deterministic execution
-    timestamp to use instead of the real wall clock, and optionally a
-    stop-loss price to forward to ``PaperTradingEngine.submit_order()``
-    -- CLI-layer parsing only, no defaulting/validation beyond
-    returning the raw strings (or ``"idx"`` if ``--market`` was
-    omitted, and ``None`` if ``--executed-at``/``--stop-loss`` were
-    omitted, reproducing every pre-Activation-9.4 call exactly for the
-    first two). Symbol-sniffing (guessing US vs IDX from ticker shape
-    alone) is deliberately not used here: both markets use short
-    all-letter tickers (e.g. IDX ``BBCA`` vs US ``AAPL``), so only an
-    explicit flag can disambiguate them -- the same reason ``scan``
-    already requires an explicit ``--market`` rather than inferring
-    one.
-
-    Args:
-        argv: The command's argument list, minus the subcommand itself.
-        value_flag: The named flag for this command's other value
-            (``"--allocation"`` for buy, ``"--quantity"`` for sell).
-
-    Returns:
-        ``(symbol, value, market, executed_at, stop_loss)`` --
-        ``symbol``/``value``/``executed_at``/``stop_loss`` are
-        ``None`` if not found (mirrors ``_parse_symbol_and_flag``);
-        ``market`` is always a string, lower-cased, defaulting to
-        ``"idx"``. ``executed_at``/``stop_loss`` are returned exactly
-        as supplied on the command line, unparsed and unvalidated --
-        callers are responsible for parsing/validating them against
-        the existing contracts (this generalizes the same pattern
-        ``executed_at`` already uses).
-    """
-    symbol: Optional[str] = None
-    value: Optional[str] = None
-    market = "idx"
-    executed_at: Optional[str] = None
-    stop_loss_raw: Optional[str] = None
-    i = 0
-    while i < len(argv):
-        if argv[i] == value_flag and i + 1 < len(argv):
-            value = argv[i + 1]
-            i += 2
-        elif argv[i] == "--market" and i + 1 < len(argv):
-            market = argv[i + 1].strip().lower()
-            i += 2
-        elif argv[i] == "--executed-at" and i + 1 < len(argv):
-            executed_at = argv[i + 1]
-            i += 2
-        elif argv[i] == "--stop-loss" and i + 1 < len(argv):
-            stop_loss_raw = argv[i + 1]
-            i += 2
-        elif not argv[i].startswith("--"):
-            symbol = argv[i]
-            i += 1
-        else:
-            # A mistyped flag (``--stoploss``) must not become an order without it.
-            print(f"Unknown or incomplete option: {argv[i]}")
-            return None, None, market, None, None
-    return symbol, value, market, executed_at, stop_loss_raw
-
-
-def _resolve_stop_loss(stop_loss_raw: Optional[str]) -> tuple[Optional[float], bool]:
-    """Resolve the ``--stop-loss`` CLI value a ``paper buy``/``paper
-    sell`` order should submit with (Activation 11.23).
-
-    When ``stop_loss_raw`` is ``None`` (``--stop-loss`` was not
-    supplied on the command line), returns ``(None, True)`` so
-    ``submit_order()``'s existing ``stop_loss=None`` default is
-    preserved byte-for-byte for every pre-Activation-11.23 call site.
-
-    When ``stop_loss_raw`` is supplied, it is parsed as a float using
-    the project's existing numeric-parsing convention (the same bare
-    ``float(...)`` conversion ``--allocation``/``--quantity`` already
-    use). On success, returns ``(value, True)``. On failure, returns
-    ``(None, False)`` so the caller can fail the command cleanly
-    before ``submit_order()`` is ever called -- this function performs
-    no directional (BUY-below-entry / SELL-above-entry) validation;
-    that remains solely the Forex engine's responsibility.
-
-    Returns:
-        ``(stop_loss, ok)`` -- ``ok`` is ``False`` only when
-        ``stop_loss_raw`` was supplied but was not a valid number.
-    """
-    if stop_loss_raw is None:
-        return None, True
-    try:
-        return float(stop_loss_raw), True
-    except ValueError:
-        return None, False
-
-
 def _resolve_executed_at(executed_at_raw: Optional[str]) -> Optional[str]:
     """Resolve the ``executed_at`` timestamp a ``paper buy``/``paper
     sell`` order should submit with (Activation 9.4 Step 2).
@@ -3347,387 +2343,99 @@ def _resolve_executed_at(executed_at_raw: Optional[str]) -> Optional[str]:
     return executed_at_raw
 
 
-def _run_paper_buy_command(app, argv: list[str]) -> int:
-    """``python main.py paper buy SYMBOL --allocation X`` (Activation
-    4 Session 1).
+def _parse_paper_order(argv: list[str], value_flag: str) -> dict | None:
+    """``SYMBOL <value_flag> X [--executed-at TIME] [--stop-loss PRICE]``.
+    Prints what is wrong and returns ``None`` when the order cannot be read."""
+    action = "buy" if value_flag == "--allocation" else "sell"
+    options = _strict_options(argv[1:], value_flag, "--executed-at", "--stop-loss")
+    if not argv or argv[0].startswith("--") or options is None or value_flag not in options:
+        print(f"Usage: python main.py paper {action} SYMBOL {value_flag} X [--executed-at TIMESTAMP] [--stop-loss PRICE]")
+        return None
+    order = {"symbol": argv[0].upper()}
+    for flag, name in ((value_flag, "value"), ("--stop-loss", "stop_loss")):
+        raw = options.get(flag)
+        try:
+            order[name] = None if raw is None else float(raw)
+        except ValueError:
+            order[name] = math.nan
+        if order[name] is not None and not (math.isfinite(order[name]) and order[name] > 0):
+            print(f"Invalid {flag} value: {raw!r} (must be a number > 0)")
+            return None
+    order["executed_at"] = _resolve_executed_at(options.get("--executed-at"))
+    if order["executed_at"] is None:
+        print(f"Invalid --executed-at value: {options['--executed-at']!r} (must be an ISO-8601 timestamp)")
+        return None
+    return order
 
-    Flow (LOCKED, roadmap-mandated): reads the actual account cash
-    (never ``capital=0``), computes an IDX lot-adjusted quantity
-    estimate from ``--allocation`` and a real current price, then
-    submits through ``PaperTradingEngine.submit_order()`` -- the sole
-    validator and sole writer. Running this command IS the explicit
-    user approval (``user_approval=True`` is passed because the
-    command itself was only just typed by the user after reviewing
-    'recommendation' output) -- see roadmap section 7 / audit poin 7.
+
+def _run_paper_order_command(app, argv: list[str], action: str) -> int:
+    """``paper buy SYMBOL --allocation X`` / ``paper sell SYMBOL --quantity N``.
+
+    Submits one simulated order for the default account at the current market
+    price. It needs a scan result of the symbol as evidence; typing the command
+    is the approval. X is the share of the account's cash (0.05 = 5%).
     """
-    from Business.execution_policy_config import load_execution_policy
-
-    symbol, allocation_raw, market, executed_at_raw, stop_loss_raw = _parse_paper_order_args(argv, "--allocation")
-    if symbol is None or allocation_raw is None:
-        print(
-            "Usage: python main.py paper buy SYMBOL --allocation X [--market idx|us|crypto|forex] "
-            "[--executed-at TIMESTAMP] [--stop-loss PRICE]"
-        )
+    order = _parse_paper_order(argv, "--allocation" if action == _PAPER_BUY else "--quantity")
+    if order is None:
         return 1
-
-    stop_loss, stop_loss_ok = _resolve_stop_loss(stop_loss_raw)
-    if not stop_loss_ok:
-        print(f"Invalid --stop-loss value: {stop_loss_raw!r} (must be a number)")
-        return 1
-    symbol = symbol.upper()
-    if market not in ("idx", "us", "crypto", "forex"):
-        print(f"Unsupported market: {market!r} (supported: 'idx', 'us', 'crypto', 'forex')")
-        return 1
-
-    try:
-        allocation = float(allocation_raw)
-    except ValueError:
-        print(f"Invalid --allocation value: {allocation_raw!r} (must be a number, e.g. 0.05 for 5%)")
-        return 1
-    if not (math.isfinite(allocation) and allocation > 0):
-        print(f"Invalid --allocation value: {allocation} (must be > 0)")
-        return 1
-
-    # Activation 9.2: US paper orders route to the 'us-usd' account
-    # (Core.bootstrap.ensure_default_us_account / 'init-us') instead
-    # of the default IDR 'paper' account, and use a whole-share
-    # (lot_size=1) estimate instead of the IDX 100-share lot --
-    # matching PaperTradingEngine gate 6's own "us" bypass. IDX's own
-    # branch (market == "idx", still the default) is byte-for-byte
-    # what this command already did before this Activation.
-    # Activation 10.1: a third, explicit ``market == "crypto"`` branch,
-    # mirroring the existing "us" branch's shape exactly (its own
-    # symbol-format validation, its own account routing) rather than
-    # inventing a new pattern. Crypto's "symbol-format validation" is
-    # the existing, shared ``Core.market_config.is_crypto_symbol()``
-    # allowlist (``BTC-USD``/``ETH-USD``) -- the same recognizer
-    # ``MarketAnalysisSkill`` already routes on -- so this CLI layer
-    # can never disagree with the rest of the codebase about what
-    # counts as a valid crypto symbol. Routes to the existing
-    # ``DEFAULT_CRYPTO_ACCOUNT_ID`` ("crypto-usd") constant from
-    # ``Core.bootstrap`` (already created by ``init-crypto`` /
-    # ``ensure_default_crypto_account``) -- no new account id is
-    # invented here.
-    if market == "us":
-        if not is_valid_us_symbol(symbol):
-            print(f"'{symbol}' is not a recognized US ticker format (1-5 letters, optional share-class suffix).")
-            return 1
-        account_id = DEFAULT_US_ACCOUNT_ID
-    elif market == "crypto":
-        if not is_crypto_symbol(symbol):
-            print(f"'{symbol}' is not a recognized crypto symbol (supported: BTC-USD, ETH-USD).")
-            return 1
-        account_id = DEFAULT_CRYPTO_ACCOUNT_ID
-    elif market == "forex":
-        # Activation 11.22: mirrors the "us"/"crypto" branches' own
-        # shape exactly (its own symbol-format validation, its own
-        # account routing). Symbol-format validation reuses the
-        # existing, LOCKED Forex pair-universe source of truth
-        # (Business.forex_pip_policy) -- no second pair list is
-        # introduced. Routes to the existing DEFAULT_FOREX_ACCOUNT_ID
-        # ("forex-usd") constant from Core.bootstrap (already created
-        # by "init-forex" / ensure_default_forex_account) -- no new
-        # account id is invented here.
-        normalized_pair = _normalized_forex_pair_or_none(symbol)
-        if normalized_pair is None:
-            print(
-                f"'{symbol}' is not a recognized Forex pair "
-                f"(supported: {', '.join(SUPPORTED_PIP_VALUE_PAIRS)})."
-            )
-            return 1
-        symbol = normalized_pair
-        account_id = DEFAULT_FOREX_ACCOUNT_ID
-    else:
-        account_id = DEFAULT_PAPER_ACCOUNT_ID
-
-    account = app.account_repository.get_by_id(account_id)
+    symbol = order["symbol"]
+    account = app.account_repository.get_by_id(DEFAULT_PAPER_ACCOUNT_ID)
     if account is None:
-        init_hint = (
-            "init-us" if market == "us" else "init-crypto" if market == "crypto"
-            else "init-forex" if market == "forex" else "init"
-        )
-        print(f"Account '{account_id}' not found. Run 'python main.py {init_hint}' first.")
+        print(f"Account '{DEFAULT_PAPER_ACCOUNT_ID}' not found. Run 'python main.py init' first.")
         return 1
-
     snapshot = _latest_snapshot_for_symbol(app, symbol)
     if snapshot is None or snapshot.status == "error":
         print(
-            f"No usable recommendation for {symbol}. Run 'python main.py scan --market {market}' "
-            f"then 'python main.py recommendation {symbol}' before approving a trade."
+            f"No usable recommendation for {symbol}. Run 'python main.py scan' then "
+            f"'python main.py recommendation {symbol}' before approving a trade."
         )
         return 1
+    price = _fetch_current_price(app, symbol)
+    if price is None:
+        print(f"Could not obtain a real current price for {symbol}. Order not submitted.")
+        return 1
 
-    # AIOS_MARKET is read by every market-aware provider-symbol call
-    # site this command triggers, not only by PaperTradingEngine's own
-    # gate 6 (lot size) / gate 13 (market kill switch):
-    # ``_fetch_current_price()`` (via ``resolve_provider_symbol()``)
-    # and the post-trade ``_run_post_trade_snapshot_and_reconciliation()``
-    # snapshot price lookup both resolve provider symbols under
-    # whatever ``AIOS_MARKET`` is active at the moment they run.
-    # Activation 9.5 STEP 2: this scope is widened to cover the entire
-    # US paper-order workflow -- price fetch through submission through
-    # post-trade snapshot -- so a US order can no longer have its price
-    # fetched or its post-trade snapshot resolved under a stale/default
-    # "idx" market context (which previously mis-resolved a bare US
-    # ticker like "AAPL" to "AAPL.JK"). Set only for "us" (IDX's
-    # existing default path never touches this env var), and always
-    # restored via this single ``finally``, so this command still
-    # leaves no process-wide side effect behind.
-    # AIOS_MARKET is read by every market-aware provider-symbol call
-    # site this command triggers, not only by PaperTradingEngine's own
-    # gate 6 (lot size) / gate 13 (market kill switch):
-    # ``_fetch_current_price()`` (via ``resolve_provider_symbol()``)
-    # and the post-trade ``_run_post_trade_snapshot_and_reconciliation()``
-    # snapshot price lookup both resolve provider symbols under
-    # whatever ``AIOS_MARKET`` is active at the moment they run.
-    # Activation 9.5 STEP 2: this scope is widened to cover the entire
-    # US paper-order workflow -- price fetch through submission through
-    # post-trade snapshot -- so a US order can no longer have its price
-    # fetched or its post-trade snapshot resolved under a stale/default
-    # "idx" market context (which previously mis-resolved a bare US
-    # ticker like "AAPL" to "AAPL.JK"). Activation 10.1 extends this
-    # same scoped-environment mechanism to "crypto" for exactly the
-    # same reason: without it, ``_fetch_current_price()`` and the
-    # post-trade snapshot's price lookup would resolve
-    # ``resolve_provider_symbol("BTC-USD")`` under whatever market was
-    # already active (defaulting to "idx"), mis-resolving it to
-    # "BTC-USD.JK". Activation 11.22 extends this same scoped-
-    # environment mechanism to "forex" for exactly the same reason.
-    # Set only for "us"/"crypto"/"forex" (IDX's existing default path
-    # never touches this env var), and always restored via this single
-    # ``finally``, so this command still leaves no process-wide side
-    # effect behind.
-    previous_aios_market = os.environ.get("AIOS_MARKET")
-    if market in ("us", "crypto", "forex"):
-        os.environ["AIOS_MARKET"] = market
-    try:
-        price = _fetch_current_price(app, symbol)
-        if price is None:
-            print(f"Could not obtain a real current price for {symbol}. Order not submitted.")
-            return 1
-
-        execution_policy = load_execution_policy()
-        # Crypto and US must not use the IDX 100-share lot convention
-        # (PaperTradingEngine gate 6 already bypasses its own
-        # lot-size check entirely for market == "crypto"/"us"; this
-        # CLI-layer estimate must not reintroduce one). No new
-        # quantity-precision/step-size abstraction is added -- this
-        # reuses the exact same whole-unit ``_compute_allocation_quantity``
-        # helper the "us" branch already uses. Forex (Activation
-        # 11.24) is now included in this same bypass: gate 6 now has
-        # its own Forex-specific "whole base-currency units" check
-        # (Activation 11.1's LOCKED "quantity = base-currency units
-        # directly" decision -- no standard/mini/micro broker-lot
-        # conversion), so this CLI-layer estimate must stop rounding
-        # Forex quantity to a multiple of the IDX lot size, or a
-        # realistic allocation (e.g. 5% of cash into EUR/USD) would be
-        # silently truncated down to the nearest 100 units for no
-        # Forex-specific reason. ``lot_size=1`` here reuses the exact
-        # same whole-unit rounding ``_compute_allocation_quantity``
-        # already performs for "us"/"crypto" (``math.floor`` down to a
-        # whole unit) -- consistent with gate 6's own "whole
-        # base-currency units" rule, no fractional Forex quantity is
-        # introduced.
-        lot_size = 1 if market in ("us", "crypto", "forex") else execution_policy.lot_size
-        quantity = _compute_allocation_quantity(account.cash, allocation, price, lot_size)
+    quantity = order["value"]
+    note = ""
+    if action == _PAPER_BUY:
+        lot_size = load_execution_policy().lot_size
+        quantity = _compute_allocation_quantity(account.cash, order["value"], price, lot_size)
+        note = f" (allocation {order['value']:.2%} of actual cash {account.cash})"
         if quantity <= 0:
-            unit = (
-                "share" if market == "us" else "unit" if market == "crypto"
-                else "base-currency unit" if market == "forex" else f"IDX lot ({lot_size} shares)"
-            )
             print(
-                f"Allocation {allocation:.2%} of cash {account.cash} at price {price} does not "
-                f"afford even one {unit}. Order not submitted."
+                f"Allocation {order['value']:.2%} of cash {account.cash} at price {price} does not afford "
+                f"even one IDX lot ({lot_size} shares). Order not submitted."
             )
             return 1
-
-        print(
-            f"Estimated: BUY {quantity} shares of {symbol} @ {price} "
-            f"(allocation {allocation:.2%} of actual cash {account.cash})"
-        )
-        print("Typing 'paper buy' is the explicit user approval -- submitting now.")
-
-        executed_at = _resolve_executed_at(executed_at_raw)
-        if executed_at is None:
-            print(f"Invalid --executed-at value: {executed_at_raw!r} (must be an ISO-8601 timestamp)")
-            return 1
-
-        idempotency_key = f"cli-buy-{symbol}-{uuid.uuid4()}"
-        try:
-            trade = app.paper_trading_engine.submit_order(
-                account_id=account_id,
-                symbol=symbol,
-                action=_PAPER_BUY,
-                quantity=quantity,
-                requested_price=price,
-                executed_at=executed_at,
-                signal_evidence=snapshot,
-                user_approval=True,
-                idempotency_key=idempotency_key,
-                stop_loss=stop_loss,
-            )
-        except ValidationError as exc:
-            print(f"Order rejected: {exc.message} (reason={exc.details.get('reason')})")
-            return 1
-
-        _print_trade_result(trade)
-        return _run_post_trade_snapshot_and_reconciliation(app, account_id)
-    finally:
-        if market in ("us", "crypto", "forex"):
-            if previous_aios_market is None:
-                os.environ.pop("AIOS_MARKET", None)
-            else:
-                os.environ["AIOS_MARKET"] = previous_aios_market
-
-
-def _run_paper_sell_command(app, argv: list[str]) -> int:
-    """``python main.py paper sell SYMBOL --quantity X`` (Activation 4
-    Session 1).
-
-    Quantity is caller-supplied directly (no allocation calculation
-    on the SELL side -- the roadmap's allocation formula is BUY-only,
-    "quantity dihitung dari actual cash"). Submits through
-    ``PaperTradingEngine.submit_order()`` -- the sole validator
-    (including the "available position untuk SELL" gate) and sole
-    writer. Running this command IS the explicit user approval, same
-    as 'paper buy'.
-    """
-    symbol, quantity_raw, market, executed_at_raw, stop_loss_raw = _parse_paper_order_args(argv, "--quantity")
-    if symbol is None or quantity_raw is None:
-        print(
-            "Usage: python main.py paper sell SYMBOL --quantity X [--market idx|us|crypto|forex] "
-            "[--executed-at TIMESTAMP] [--stop-loss PRICE]"
-        )
-        return 1
-
-    stop_loss, stop_loss_ok = _resolve_stop_loss(stop_loss_raw)
-    if not stop_loss_ok:
-        print(f"Invalid --stop-loss value: {stop_loss_raw!r} (must be a number)")
-        return 1
-    symbol = symbol.upper()
-    if market not in ("idx", "us", "crypto", "forex"):
-        print(f"Unsupported market: {market!r} (supported: 'idx', 'us', 'crypto', 'forex')")
-        return 1
-
+    print(f"Estimated: {action} {quantity} shares of {symbol} @ {price}{note}")
+    print(f"Typing 'paper {action.lower()}' is the explicit user approval -- submitting now.")
     try:
-        quantity = float(quantity_raw)
-    except ValueError:
-        print(f"Invalid --quantity value: {quantity_raw!r} (must be a number)")
-        return 1
-    if quantity <= 0:
-        print(f"Invalid --quantity value: {quantity} (must be > 0)")
-        return 1
-
-    # Activation 9.2 / 10.1 / 11.22: see the matching comment in
-    # _run_paper_buy_command.
-    if market == "us":
-        if not is_valid_us_symbol(symbol):
-            print(f"'{symbol}' is not a recognized US ticker format (1-5 letters, optional share-class suffix).")
-            return 1
-        account_id = DEFAULT_US_ACCOUNT_ID
-    elif market == "crypto":
-        if not is_crypto_symbol(symbol):
-            print(f"'{symbol}' is not a recognized crypto symbol (supported: BTC-USD, ETH-USD).")
-            return 1
-        account_id = DEFAULT_CRYPTO_ACCOUNT_ID
-    elif market == "forex":
-        normalized_pair = _normalized_forex_pair_or_none(symbol)
-        if normalized_pair is None:
-            print(
-                f"'{symbol}' is not a recognized Forex pair "
-                f"(supported: {', '.join(SUPPORTED_PIP_VALUE_PAIRS)})."
-            )
-            return 1
-        symbol = normalized_pair
-        account_id = DEFAULT_FOREX_ACCOUNT_ID
-    else:
-        account_id = DEFAULT_PAPER_ACCOUNT_ID
-
-    account = app.account_repository.get_by_id(account_id)
-    if account is None:
-        init_hint = (
-            "init-us" if market == "us" else "init-crypto" if market == "crypto"
-            else "init-forex" if market == "forex" else "init"
+        trade = app.paper_trading_engine.submit_order(
+            account_id=account.account_id,
+            symbol=symbol,
+            action=action,
+            quantity=quantity,
+            requested_price=price,
+            executed_at=order["executed_at"],
+            signal_evidence=snapshot,
+            user_approval=True,
+            idempotency_key=f"cli-{action.lower()}-{symbol}-{uuid.uuid4()}",
+            stop_loss=order["stop_loss"],
         )
-        print(f"Account '{account_id}' not found. Run 'python main.py {init_hint}' first.")
+    except ValidationError as exc:
+        print(f"Order rejected: {exc.message} (reason={exc.details.get('reason')})")
         return 1
-
-    snapshot = _latest_snapshot_for_symbol(app, symbol)
-    if snapshot is None or snapshot.status == "error":
-        print(
-            f"No usable recommendation for {symbol}. Run 'python main.py scan --market {market}' "
-            f"then 'python main.py recommendation {symbol}' before approving a trade."
-        )
-        return 1
-
-    # See the matching comment in _run_paper_buy_command: this scope
-    # (Activation 9.5 STEP 2, extended to "crypto" by Activation 10.1
-    # and to "forex" by Activation 11.22) is widened to cover price
-    # fetch through submission through the post-trade snapshot, so
-    # both ``_fetch_current_price()`` and
-    # ``_run_post_trade_snapshot_and_reconciliation()`` resolve
-    # provider symbols under the correct "us"/"crypto"/"forex" market
-    # context, not just ``submit_order()`` itself.
-    previous_aios_market = os.environ.get("AIOS_MARKET")
-    if market in ("us", "crypto", "forex"):
-        os.environ["AIOS_MARKET"] = market
-    try:
-        price = _fetch_current_price(app, symbol)
-        if price is None:
-            print(f"Could not obtain a real current price for {symbol}. Order not submitted.")
-            return 1
-
-        print(f"Estimated: SELL {quantity} shares of {symbol} @ {price}")
-        print("Typing 'paper sell' is the explicit user approval -- submitting now.")
-
-        executed_at = _resolve_executed_at(executed_at_raw)
-        if executed_at is None:
-            print(f"Invalid --executed-at value: {executed_at_raw!r} (must be an ISO-8601 timestamp)")
-            return 1
-
-        idempotency_key = f"cli-sell-{symbol}-{uuid.uuid4()}"
-        try:
-            trade = app.paper_trading_engine.submit_order(
-                account_id=account_id,
-                symbol=symbol,
-                action=_PAPER_SELL,
-                quantity=quantity,
-                requested_price=price,
-                executed_at=executed_at,
-                signal_evidence=snapshot,
-                user_approval=True,
-                idempotency_key=idempotency_key,
-                stop_loss=stop_loss,
-            )
-        except ValidationError as exc:
-            print(f"Order rejected: {exc.message} (reason={exc.details.get('reason')})")
-            return 1
-
-        _print_trade_result(trade)
-        return _run_post_trade_snapshot_and_reconciliation(app, account_id)
-    finally:
-        if market in ("us", "crypto", "forex"):
-            if previous_aios_market is None:
-                os.environ.pop("AIOS_MARKET", None)
-            else:
-                os.environ["AIOS_MARKET"] = previous_aios_market
+    _print_trade_result(trade)
+    return _run_post_trade_snapshot_and_reconciliation(app, account.account_id)
 
 
 def _run_paper_command(app, argv: list[str]) -> int:
-    """``python main.py paper <buy|sell> SYMBOL --allocation/--quantity X``
-    (Activation 4 Session 1) -- dispatcher, mirrors
-    ``_run_watchlist_command``'s subcommand pattern.
-    """
-    if not argv:
-        print("Usage: python main.py paper <buy|sell> SYMBOL --allocation/--quantity X")
+    """``python main.py paper buy|sell ...`` (see ``_run_paper_order_command``)."""
+    action = argv[0].upper() if argv else ""
+    if action not in (_PAPER_BUY, _PAPER_SELL):
+        print("Usage: python main.py paper buy SYMBOL --allocation X | paper sell SYMBOL --quantity N")
         return 1
-    subcommand, rest = argv[0], argv[1:]
-    if subcommand == "buy":
-        return _run_paper_buy_command(app, rest)
-    if subcommand == "sell":
-        return _run_paper_sell_command(app, rest)
-    print(f"Unknown paper subcommand: {subcommand!r} (expected 'buy' or 'sell')")
-    return 1
+    return _run_paper_order_command(app, argv[1:], action)
 
 
 def _print_portfolio_positions(app) -> None:
@@ -3859,367 +2567,46 @@ def _run_trades_command(app, argv: list[str]) -> int:
     return 0
 
 
-def _run_repl_line(app, user_input: str) -> None:
-    parts = user_input.split()
-    if parts and parts[0] == "auto":
-        if len(parts) not in (2, 3) or not (parts[2:] or ["1"])[0].isdigit():
-            print("Usage: auto TICKER [ITERATIONS]")
-            return
-        # Uses app.autonomous_agent -> the active provider: validate
-        # only here, right before the command that needs it.
-        validate_runtime_environment()
-        _run_autonomous(app, parts[1], int((parts[2:] or ["1"])[0]))
-        return
-    if user_input == "scan":
-        # No provider dependency -- must run even when
-        # GEMINI_API_KEY/OLLAMA_HOST is unset (Activation 1.5, Section 3).
-        _run_manual_scan(app)
-        return
-    # Falls through to app.agent.chat(), which uses the active provider.
-    validate_runtime_environment()
-    print(app.agent.chat(user_input))
+#: Commands that need the wired application: name -> handler(app, arguments).
+_COMMANDS = {
+    "account": _run_account_command,
+    "brief": _run_brief_command,
+    "journal": _run_journal_command,
+    "observation-window": _run_observation_window_command,
+    "orders": _run_orders_command,
+    "paper": _run_paper_command,
+    "portfolio": _run_portfolio_command,
+    "recommendation": _run_recommendation_command,
+    "report": _run_report_command,
+    "risk-limits": _run_risk_limits_command,
+    "scan": _run_scan_command,
+    "scheduler": _run_scheduler_command,
+    "sustained-use-final": _run_sustained_use_final_command,
+    "telegram": _run_telegram_command,
+    "trades": _run_trades_command,
+    "v2": _run_v2_command,
+    "watchlist": _run_watchlist_command,
+}
+#: Commands that must work before the database and the settings are in order.
+_STANDALONE_COMMANDS = {
+    "backup": _run_backup_command,
+    "doctor": lambda argv: run_doctor_command(),
+    "init": lambda argv: run_init(),
+}
 
 
-def main() -> None:
-    # Activation 1.5 LOCKED DECISION OVERRIDE (supersedes the Stage 9.4
-    # contract): validation occurs at the command boundary, not at
-    # application startup. The provider-credential check that used to run
-    # once, globally, before this loop even started is now deferred to the
-    # two REPL commands that actually reach the AI provider ("auto " and
-    # plain chat input). "scan" never touches app.agent/app.provider_name
-    # (source: ManualScanService's five collaborators are
-    # WatchlistScanner/RankingEngine/RecommendationService/ReportService/
-    # SnapshotRepository -- no provider anywhere in that chain), so it must
-    # not be blocked by a missing GEMINI_API_KEY/OLLAMA_HOST.
-    # build_application() itself stays unconditional and ungated here -- it
-    # is already hermetic (Stage 9.0 lock: succeeds with no secrets/network/
-    # optional package present) and is needed to construct ``app`` for
-    # every command, including "scan".
-    
-    # Gunakan with app untuk menjamin ApplicationGraph.shutdown() terpanggil
-    with build_application() as app:
-        logger.info(
-            f"Application ready -- agent='{app.agent_name}' "
-            f"provider='{app.provider_name}'"
-        )
-
-        while True:
-            try:
-                user_input = input("> ")
-            except (EOFError, KeyboardInterrupt):
-                break
-            if not user_input:
-                continue
-            try:
-                _run_repl_line(app, user_input)
-            except Exception as exc:  # noqa: BLE001 -- one bad line must not end the session
-                logger.error("Interactive command failed", exc_info=True)
-                print(f"Error: {exc}")
-                app.agent.reset()  # after an error the agent refuses every further message
-
-
-def _extract_cli_market(argv: list[str]) -> str:
-    """Return the CLI market flag, defaulting to the existing IDX behavior."""
-    i = 0
-    while i < len(argv):
-        if argv[i] == "--market" and i + 1 < len(argv):
-            return argv[i + 1].lower()
-        i += 1
-    return "idx"
-
-
-def _configure_cli_market(argv: list[str]) -> int:
-    """Configure process environment before ApplicationGraph construction.
-
-    Activation 10.1: ``"crypto"`` is now an accepted top-level
-    ``--market`` value alongside the existing ``"idx"``/``"us"``, so
-    ``python main.py paper buy BTC-USD --market crypto`` no longer
-    dies here -- at the single dispatch-level gate shared by both
-    ``scan`` and ``paper`` -- before ever reaching
-    ``_run_paper_buy_command``/``_run_paper_sell_command``'s own
-    per-command handling. ``idx``/``us`` behavior (including the
-    ``EXECUTION_LOT_SIZE`` override, which crypto does not need --
-    ``PaperTradingEngine`` gate 6 already bypasses the lot-size check
-    entirely for ``market == "crypto"``, and the paper-order commands
-    compute their own crypto quantity directly) is unchanged.
-    """
-    market = _extract_cli_market(argv)
-    if market not in ("idx", "us", "crypto", "forex"):
-        print(f"Unsupported market: {market!r} (supported: 'idx', 'us', 'crypto', 'forex')")
-        return 1
-    os.environ["AIOS_MARKET"] = market
-    if market == "us":
-        os.environ["EXECUTION_LOT_SIZE"] = "1"
-    else:
-        os.environ.pop("EXECUTION_LOT_SIZE", None)
-    return 0
+def main(argv: list[str]) -> int:
+    """Run one command and return its exit code (2: no such command)."""
+    name = argv[0] if argv else ""
+    if name in _STANDALONE_COMMANDS:
+        return _STANDALONE_COMMANDS[name](argv[1:])
+    if name in _COMMANDS:
+        with build_application() as app:
+            return _COMMANDS[name](app, argv[1:])
+    print(f"Unknown command: {name!r}." if argv else "Usage: python main.py COMMAND")
+    print(f"Commands: {' '.join(sorted({**_COMMANDS, **_STANDALONE_COMMANDS}))}")
+    return 2
 
 
 if __name__ == "__main__":
-    # Activation 1.2: "python main.py doctor" is a diagnostic command --
-    # it must run even when the environment is NOT yet ready (that is
-    # the whole point), so it is dispatched here, before main()'s
-    # build_application() call, rather than from inside the REPL loop.
-    # (Activation 1.5: main()'s provider check is no longer an
-    # unconditional gate at all -- it now runs per command boundary,
-    # inside the REPL loop, only for "auto "/chat -- see main()'s body.)
-    # Any other argv (including none) falls through to the existing,
-    # unchanged main() behavior.
-    if len(sys.argv) > 1 and sys.argv[1] == "doctor":
-        sys.exit(run_doctor_command())
-    # Activation 1.3: "python main.py init" has the identical need --
-    # it must be runnable on a brand new environment where the database
-    # does not exist yet and no provider is configured, so it is
-    # dispatched here too, before the same gate, for the same reason.
-    if len(sys.argv) > 1 and sys.argv[1] == "init":
-        sys.exit(run_init())
-    # Activation 9.3 STEP 3: "python main.py init-us" wires the existing,
-    # unmodified Core.init_us_command.run_init_us() into canonical CLI
-    # dispatch -- same pattern and same reasoning as "init" immediately
-    # above (must be runnable standalone, before build_application()/any
-    # provider check, and exits with run_init_us()'s own status code).
-    # No db_config is passed here, so run_init_us() falls back to
-    # DatabaseConfig.from_env() -- byte-for-byte the same canonical
-    # config source "init" (run_init(), same fallback) already uses;
-    # this never introduces a second DB path/config mechanism. Remains
-    # explicit opt-in: "init" above is completely untouched and still
-    # never creates the 'us-usd' account itself.
-    if len(sys.argv) > 1 and sys.argv[1] == "init-us":
-        sys.exit(run_init_us())
-    # Activation 11.21: "python main.py init-forex" wires the existing,
-    # unmodified Core.init_forex_command.run_init_forex() into canonical
-    # CLI dispatch -- same pattern and same reasoning as "init-us"
-    # immediately above (must be runnable standalone, before
-    # build_application()/any provider check, and exits with
-    # run_init_forex()'s own status code). No db_config is passed here,
-    # so run_init_forex() falls back to DatabaseConfig.from_env() --
-    # byte-for-byte the same canonical config source "init"/"init-us"
-    # already use; this never introduces a second DB path/config
-    # mechanism. Remains explicit opt-in: "init" above is completely
-    # untouched and still never creates the 'forex-usd' account itself.
-    # This step is account-bootstrap scope only -- it does not wire
-    # "--market forex" into "scan"/"paper buy"/"paper sell", which
-    # remain unchanged and still reject "forex" as an unsupported
-    # market (see those commands' own market allowlists below).
-    if len(sys.argv) > 1 and sys.argv[1] == "init-crypto":
-        sys.exit(run_init_crypto())
-    if len(sys.argv) > 1 and sys.argv[1] == "init-forex":
-        sys.exit(run_init_forex())
-    # Activation 7 FIX blocker 3: "python main.py backup" has the same
-    # need -- it must be runnable without a fully-ready environment
-    # (no provider required) and without build_application(), so it is
-    # dispatched here too, before the same gate, for the same reason.
-    # Manual only -- never invoked from any other command's dispatch
-    # branch below.
-    if len(sys.argv) > 1 and sys.argv[1] == "backup":
-        sys.exit(_run_backup_command(sys.argv[2:]))
-    # Section 2.8 CLI scanner: "watchlist add/list" and "scan --market idx"
-    # are one-shot argv commands, dispatched here before the REPL loop --
-    # same pattern as "doctor"/"init" above. Both need a real ``app``
-    # (WatchlistRepository / ManualScanService), unlike "doctor"/"init",
-    # so build_application() runs first, then the process exits with the
-    # command's own status code instead of falling into the REPL.
-    if len(sys.argv) > 1 and sys.argv[1] == "watchlist":
-        with build_application() as _app:
-            sys.exit(_run_watchlist_command(_app, sys.argv[2:]))
-    # v2 signal: "v2 rank --market idx|us" ranks a market with the
-    # pre-registered v2 rule and stores it (see _run_v2_command).
-    if len(sys.argv) > 1 and sys.argv[1] == "v2":
-        with build_application() as _app:
-            sys.exit(_run_v2_command(_app, sys.argv[2:]))
-    # Activation 12, Phase 3: "preference set/get/list" is a one-shot argv
-    # command, dispatched here -- same pattern as "watchlist" immediately
-    # above. Needs a real ``app`` (the already-built ``app.memory_store``),
-    # so build_application() runs first, then the process exits with the
-    # command's own status code instead of falling into the REPL. Reuses
-    # the single ApplicationGraph-constructed MemoryStore -- no second
-    # store, no persistence, no financial-state access.
-    if len(sys.argv) > 1 and sys.argv[1] == "preference":
-        with build_application() as _app:
-            sys.exit(_run_preference_command(_app, sys.argv[2:]))
-    # Activation 12 Memory (Strategy Notes): "strategy-note add/list" is
-    # a one-shot argv command, dispatched here -- same pattern as
-    # "preference" immediately above. Needs a real ``app`` (the
-    # already-built ``app.memory_store``), so build_application() runs
-    # first, then the process exits with the command's own status code
-    # instead of falling into the REPL. Reuses the single
-    # ApplicationGraph-constructed MemoryStore -- no second store, no
-    # persistence, no financial-state access.
-    if len(sys.argv) > 1 and sys.argv[1] == "strategy-note":
-        with build_application() as _app:
-            sys.exit(_run_strategy_note_command(_app, sys.argv[2:]))
-    # Activation 12 Memory (Previous Decisions): "previous-decision
-    # add/list" is a one-shot argv command, dispatched here -- same
-    # pattern as "strategy-note" immediately above. Needs a real ``app``
-    # (the already-built ``app.memory_store``), so build_application()
-    # runs first, then the process exits with the command's own status
-    # code instead of falling into the REPL. Reuses the single
-    # ApplicationGraph-constructed MemoryStore -- no second store, no
-    # persistence, no financial-state access.
-    if len(sys.argv) > 1 and sys.argv[1] == "previous-decision":
-        with build_application() as _app:
-            sys.exit(_run_previous_decision_command(_app, sys.argv[2:]))
-    # Activation 12 Memory (Lessons From Failed Trades): "lesson add/list"
-    # is a one-shot argv command, dispatched here -- same pattern as
-    # "previous-decision" immediately above. Needs a real ``app`` (the
-    # already-built ``app.memory_store``), so build_application() runs
-    # first, then the process exits with the command's own status code
-    # instead of falling into the REPL. Reuses the single
-    # ApplicationGraph-constructed MemoryStore -- no second store, no
-    # persistence, no financial-state access. This is user-authored
-    # passive memory only: no automatic failed-trade lesson generation.
-    if len(sys.argv) > 1 and sys.argv[1] == "lesson":
-        with build_application() as _app:
-            sys.exit(_run_lesson_command(_app, sys.argv[2:]))
-    if len(sys.argv) > 1 and sys.argv[1] == "scan":
-        _argv = sys.argv[2:]
-        rc = _configure_cli_market(_argv)
-        if rc:
-            sys.exit(rc)
-        with build_application() as _app:
-            sys.exit(_run_scan_command(_app, _argv))
-    # Activation 4 Session 1: "recommendation SYMBOL" and "paper
-    # buy/sell ..." are one-shot argv commands, dispatched here --
-    # same pattern as "watchlist"/"scan" immediately above. Both need
-    # a real ``app`` (SnapshotRepository / AccountRepository /
-    # PositionRepository / PaperTradingEngine / MarketPriceTool), so
-    # build_application() runs first, then the process exits with the
-    # command's own status code instead of falling into the REPL.
-    if len(sys.argv) > 1 and sys.argv[1] == "recommendation":
-        with build_application() as _app:
-            sys.exit(_run_recommendation_command(_app, sys.argv[2:]))
-    # Phase B ("Decision Copilot"): "brief" is a one-shot, read-mostly
-    # argv command, dispatched here -- same pattern as "recommendation"
-    # immediately above. Needs a real app (decision_brief_service via
-    # snapshot_repository/watchlist_repository/market_price_tool), so
-    # build_application() runs first, then the process exits with the
-    # command's own status code instead of falling into the REPL.
-    if len(sys.argv) > 1 and sys.argv[1] == "brief":
-        with build_application() as _app:
-            sys.exit(_run_brief_command(_app, sys.argv[2:]))
-    # Phase C ("Personal Risk Ledger + Decision Journal"): "risk-limits"
-    # and "journal" are one-shot argv commands, dispatched here -- same
-    # pattern as "brief" immediately above. Both need a real app
-    # (risk_limits_repository / journal_service), so build_application()
-    # runs first, then the process exits with the command's own status
-    # code instead of falling into the REPL.
-    if len(sys.argv) > 1 and sys.argv[1] == "risk-limits":
-        with build_application() as _app:
-            sys.exit(_run_risk_limits_command(_app, sys.argv[2:]))
-    if len(sys.argv) > 1 and sys.argv[1] == "journal":
-        with build_application() as _app:
-            sys.exit(_run_journal_command(_app, sys.argv[2:]))
-    # Phase H Task 1 ("Observation Window + Sustained-Use Review
-    # Record"): "observation-window" is a one-shot argv command,
-    # dispatched here -- same pattern as "journal"/"risk-limits"
-    # immediately above. Needs a real app (observation_window_service),
-    # so build_application() runs first, then the process exits with
-    # the command's own status code instead of falling into the REPL.
-    if len(sys.argv) > 1 and sys.argv[1] == "observation-window":
-        with build_application() as _app:
-            sys.exit(_run_observation_window_command(_app, sys.argv[2:]))
-    if len(sys.argv) > 1 and sys.argv[1] == "paper":
-        _argv = sys.argv[2:]
-        rc = _configure_cli_market(_argv)
-        if rc:
-            sys.exit(rc)
-        with build_application() as _app:
-            sys.exit(_run_paper_command(_app, _argv))
-    # Activation 4 Session 2: "portfolio"/"account"/"orders"/"trades"
-    # are one-shot, read-only argv commands, dispatched here -- same
-    # pattern as "recommendation"/"paper" immediately above. Each
-    # needs a real ``app`` (PositionRepository+UnrealizedPnLEngine /
-    # AccountRepository / OrderRepository / TradeRepository), so
-    # build_application() runs first, then the process exits with the
-    # command's own status code instead of falling into the REPL.
-    if len(sys.argv) > 1 and sys.argv[1] == "portfolio":
-        with build_application() as _app:
-            sys.exit(_run_portfolio_command(_app, sys.argv[2:]))
-    if len(sys.argv) > 1 and sys.argv[1] == "account":
-        with build_application() as _app:
-            sys.exit(_run_account_command(_app, sys.argv[2:]))
-    if len(sys.argv) > 1 and sys.argv[1] == "orders":
-        with build_application() as _app:
-            sys.exit(_run_orders_command(_app, sys.argv[2:]))
-    if len(sys.argv) > 1 and sys.argv[1] == "trades":
-        with build_application() as _app:
-            sys.exit(_run_trades_command(_app, sys.argv[2:]))
-    # Activation 6.4: "report daily" is a one-shot argv command,
-    # dispatched here -- same pattern as "portfolio"/"account"/
-    # "orders"/"trades" immediately above. Needs a real ``app``
-    # (ManualScanService / PerformanceSummaryProductionService /
-    # NotificationBuilder / NotificationManager, via
-    # DailyReportOrchestrator), so build_application() runs first,
-    # then the process exits with the command's own status code
-    # instead of falling into the REPL. Also serves as this
-    # pipeline's manual retry entry point -- running the same
-    # command again re-runs the whole chain from a fresh scan.
-    if len(sys.argv) > 1 and sys.argv[1] == "report":
-        with build_application() as _app:
-            sys.exit(_run_report_command(_app, sys.argv[2:]))
-    # Activation 12 Scheduler, atomic step 1: "scheduler tick" is a
-    # one-shot argv command, dispatched here -- same pattern as
-    # "report" immediately above. Needs a real ``app`` (the
-    # already-built ``app.scheduler``, plus the ``manual_scan_service``/
-    # ``performance_summary_production_service`` singletons the three
-    # scheduled jobs reuse), so build_application() runs first, then
-    # the process exits with the command's own status code instead of
-    # falling into the REPL. Manual trigger only -- no background
-    # scheduling, no daemon, no cron is introduced by this dispatch.
-    if len(sys.argv) > 1 and sys.argv[1] == "scheduler":
-        with build_application() as _app:
-            sys.exit(_run_scheduler_command(_app, sys.argv[2:]))
-    # Phase E Task 6 ("Wire the existing Telegram inbound control
-    # plane"): "telegram poll"/"telegram status" are one-shot argv
-    # commands, dispatched here -- same pattern as "scheduler"
-    # immediately above. Needs a real ``app`` (the already-built
-    # ``app.telegram_inbound_control_plane``/
-    # ``app.telegram_allowlist_policy``/
-    # ``app.telegram_inbound_state_repository``/
-    # ``app.telegram_command_audit_repository``, all wired in Task 6),
-    # so build_application() runs first, then the process exits with
-    # the command's own status code instead of falling into the REPL.
-    # Every existing command above is unchanged and unaffected by this
-    # addition.
-    if len(sys.argv) > 1 and sys.argv[1] == "telegram":
-        with build_application() as _app:
-            sys.exit(_run_telegram_command(_app, sys.argv[2:]))
-    # Phase H Task 4 ("Operator Feedback + Final Review Record"):
-    # "sustained-use-final feedback"/"sustained-use-final decide" are
-    # one-shot argv commands, dispatched here -- same pattern as
-    # "observation-window"/"telegram" immediately above. Needs a real
-    # app (app.sustained_use_final_review_service), so
-    # build_application() runs first, then the process exits with the
-    # command's own status code instead of falling into the REPL.
-    # Read-only viewing stays under the existing
-    # "report sustained-use-final" dispatch above -- this adds only
-    # the two explicit, human-driven write commands the Task 4
-    # roadmap calls for. Neither ever mutates a trading, risk-limit,
-    # or permission table.
-    if len(sys.argv) > 1 and sys.argv[1] == "sustained-use-final":
-        with build_application() as _app:
-            sys.exit(_run_sustained_use_final_command(_app, sys.argv[2:]))
-    # Phase I Gate 3 ("Decision Copilot CLI Bridge"): "decision-copilot
-    # patterns"/"decision-copilot evidence" are one-shot argv commands,
-    # dispatched here -- same pattern as "telegram"/
-    # "sustained-use-final" immediately above. Needs a real app (the
-    # single shared app.database_manager, over which the two read-only
-    # repositories are constructed in the handler), so
-    # build_application() runs first, then the process exits with the
-    # command's own status code instead of falling into the REPL.
-    # Read-only bridge only: it selects none of the write commands above,
-    # exposes no apply/confirm/decide/submit flag, and leaves the skill
-    # itself unregistered in the Composition Root / SkillRegistry.
-    if len(sys.argv) > 1 and sys.argv[1] == "decision-copilot":
-        with build_application() as _app:
-            sys.exit(_run_decision_copilot_command(_app, sys.argv[2:]))
-    if len(sys.argv) > 1:
-        # Without this a typo such as "bakcup" silently opened the chat prompt.
-        print(
-            f"Unknown command: {sys.argv[1]!r}. Commands: account backup brief decision-copilot doctor init "
-            "init-crypto init-forex init-us journal lesson observation-window orders paper portfolio preference "
-            "previous-decision recommendation report risk-limits scan scheduler strategy-note sustained-use-final "
-            "telegram trades v2 watchlist (no command: interactive chat)"
-        )
-        sys.exit(2)
-    main()
+    sys.exit(main(sys.argv[1:]))

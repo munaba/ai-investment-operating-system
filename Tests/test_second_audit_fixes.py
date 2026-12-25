@@ -10,7 +10,6 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +18,6 @@ from Business.notification_dedup_policy import DedupState, NotificationDedupPoli
 from Core import composition_root
 from Core.composition_root import build_application
 from Core.exceptions import ConfigurationError, ValidationError
-from Orchestration.tool_result import ToolResult
 
 _REPO = Path(__file__).resolve().parent.parent
 
@@ -33,24 +31,6 @@ def app(tmp_path, monkeypatch):
     with build_application() as graph:
         graph.notification_manager.notify = lambda event: None
         yield graph
-
-
-# --- AI provider -------------------------------------------------------------
-
-def test_chat_words_never_switch_away_from_the_chosen_provider() -> None:
-    # A fresh process: the provider registry lives as long as the process.
-    code = (
-        "from Core.composition_root import build_application\n"
-        "from Agents.requirement_inference import infer_requirement\n"
-        "app = build_application(provider_kind='ollama').__enter__()\n"
-        "assert infer_requirement('analisa saham BBCA') is not None\n"
-        "print('PROVIDERS', app.provider_manager.list())\n"
-        "print('CHART READER', app.runtime_analysis_pipeline._vision_pipeline)\n"
-    )
-    result = subprocess.run([sys.executable, "-c", code], cwd=_REPO, capture_output=True, text=True, encoding="utf-8",
-                            errors="replace", timeout=60, check=True)
-    assert "PROVIDERS ['ollama']" in result.stdout
-    assert "CHART READER None" in result.stdout  # it sends chart images to Gemini
 
 
 # --- log ---------------------------------------------------------------------
@@ -95,42 +75,22 @@ def test_paper_order_waits_for_another_writer(app, tmp_path) -> None:
         assert time.monotonic() - started >= 0.3  # the lock is taken before anything is read
 
 
-def _forex(app, price: float) -> None:
-    from Core.bootstrap import ensure_default_forex_account
-
-    ensure_default_forex_account(app.account_repository)
-    app.unrealized_pnl_engine._market_price_tool = SimpleNamespace(
-        execute=lambda context: ToolResult(success=True, output={"price": price}, error=None, metadata={}))
-
-
 def _order(app, **changes):
     return app.paper_trading_engine.submit_order(**{**dict(
-        account_id="forex-usd", symbol="EUR/USD", action="SELL", quantity=10_000.0, requested_price=1.10,
+        account_id="paper", symbol="BBCA", action="BUY", quantity=100.0, requested_price=9_500.0,
         executed_at="2026-12-23T10:00:00+00:00", signal_evidence={"x": 1}, user_approval=True, idempotency_key="1",
-        stop_loss=1.12), **changes})
-
-
-def test_forex_short_opens_and_gains_when_the_price_falls(app, monkeypatch) -> None:
-    monkeypatch.setenv("AIOS_MARKET", "forex")
-    _forex(app, price=1.05)
-    start = app.account_repository.get_by_id("forex-usd").equity
-    _order(app)
-    assert app.position_repository.get_open_position("forex-usd", "EUR/USD").direction == "SHORT"
-    snapshot = app.portfolio_snapshot_service.take_snapshot("forex-usd")
-    assert snapshot.unrealized_pnl == pytest.approx(500.0)
-    assert snapshot.equity == pytest.approx(start + 500.0)
+        ), **changes})
 
 
 def test_stocks_still_cannot_be_sold_short(app) -> None:
     with pytest.raises(ValidationError):
-        _order(app, account_id="paper", symbol="BBCA", quantity=100.0, requested_price=9_500.0, stop_loss=None)
+        _order(app, action="SELL")
 
 
 # --- risk limits and kill switches -------------------------------------------
 
 def _idx(app, action, key, **changes):
-    return _order(app, **{**dict(account_id="paper", symbol="BBCA", action=action, quantity=100.0,
-                                 requested_price=9_500.0, stop_loss=None, idempotency_key=key), **changes})
+    return _order(app, action=action, idempotency_key=key, **changes)
 
 
 def test_order_limit_blocks_a_big_buy_but_never_closing_a_position(app) -> None:
@@ -143,21 +103,19 @@ def test_order_limit_blocks_a_big_buy_but_never_closing_a_position(app) -> None:
 
 
 @pytest.mark.parametrize("limit, value, message", [
-    ("_max_order_value", 5_000.0, "exceeds risk limit"),
-    ("_max_position_value", 5_000.0, "Max position value"),
-    ("_max_daily_loss", 50.0, "Daily loss limit"),
+    ("_max_order_value", 500_000.0, "exceeds risk limit"),
+    ("_max_position_value", 500_000.0, "Max position value"),
+    ("_max_daily_loss", 5_000.0, "Daily loss limit"),
 ])
-def test_limits_stop_a_new_forex_short_but_not_covering_one(app, monkeypatch, limit, value, message) -> None:
-    monkeypatch.setenv("AIOS_MARKET", "forex")
-    _forex(app, price=1.10)
-    _order(app, idempotency_key="1")
-    _order(app, idempotency_key="2", action="BUY", requested_price=1.11)  # realized loss of 100
-    _order(app, idempotency_key="3")
+def test_limits_stop_a_new_buy_but_not_selling(app, limit, value, message) -> None:
+    _idx(app, "BUY", "1")
+    _idx(app, "SELL", "2", requested_price=9_400.0)  # realized loss of 10,000 plus costs
+    _idx(app, "BUY", "3")
     setattr(app.paper_trading_engine, limit, value)
     with pytest.raises(ValidationError, match=message):
-        _order(app, idempotency_key="4")  # a SELL that enlarges the short
-    _order(app, idempotency_key="5", action="BUY")  # a BUY that covers it
-    assert app.position_repository.get_open_position("forex-usd", "EUR/USD") is None
+        _idx(app, "BUY", "4")
+    _idx(app, "SELL", "5")
+    assert app.position_repository.get_open_position("paper", "BBCA") is None
 
 
 @pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
@@ -177,9 +135,9 @@ def test_misspelled_market_in_the_kill_switch_stops_the_application(monkeypatch)
 def test_unknown_symbol_in_the_kill_switch_is_reported(monkeypatch) -> None:
     logged = []
     monkeypatch.setattr(composition_root.logger, "warning", lambda text, *args: logged.append(text % args))
-    monkeypatch.setenv("SYMBOL_KILL_SWITCH_SYMBOLS", "bbca.jk, AAPL, BTC-USD, EUR/USD, BBCCA")
-    assert composition_root._halted_symbols() == {"BBCA", "AAPL", "BTC-USD", "EUR/USD", "BBCCA"}
-    assert len(logged) == 1 and ": BBCCA is not in any" in logged[0]
+    monkeypatch.setenv("SYMBOL_KILL_SWITCH_SYMBOLS", "bbca.jk, BBCCA")
+    assert composition_root._halted_symbols() == {"BBCA", "BBCCA"}
+    assert len(logged) == 1 and ": BBCCA is not in the" in logged[0]
 
 
 @pytest.mark.parametrize("symbol", ["BBCA", "bbca.jk"])
@@ -211,13 +169,6 @@ def test_unchanged_scan_stays_silent_after_the_rate_limit_has_passed() -> None:
 
 # --- command line ------------------------------------------------------------
 
-def test_us_scan_is_refused_while_the_watchlist_holds_idx_stocks(app, capsys, monkeypatch) -> None:
-    app.watchlist_repository.add("BBCA")
-    monkeypatch.setattr(app.manual_scan_service, "run_scan", lambda at: pytest.fail("must not scan"))
-    assert main._run_scan_command(app, ["--market", "us"]) == 1
-    assert "BBCA" in capsys.readouterr().out
-
-
 def test_watchlist_accepts_only_tickers_and_tells_what_it_removed(app, capsys) -> None:
     assert main._run_watchlist_command(app, ["add", "BBCA", "b@d"]) == 1
     assert app.watchlist_repository.list_all() == []
@@ -229,7 +180,7 @@ def test_watchlist_accepts_only_tickers_and_tells_what_it_removed(app, capsys) -
 
 
 @pytest.mark.parametrize("command, argv, text", [
-    (main._run_scheduler_command, ["tick", "--dry-run"], "Unknown tick argument"),
+    (main._run_scheduler_command, ["tick"], "Unknown scheduler subcommand"),
     (main._run_scheduler_command, ["status", "--date", "nope"], "Invalid --date"),
     (main._run_paper_command, ["buy", "BBCA", "--allocation", "nan"], "Invalid --allocation"),
 ])

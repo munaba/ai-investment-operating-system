@@ -50,8 +50,6 @@ def test_run_eval_executes_and_produces_report():
     assert report["details"]["L2_expectancy_golden"]["failed"] == 0
     assert report["details"]["L2_max_drawdown_golden"]["passed"] > 0
     assert report["details"]["L2_max_drawdown_golden"]["failed"] == 0
-    assert report["details"]["L2_forex_max_loss_golden"]["passed"] > 0
-    assert report["details"]["L2_forex_max_loss_golden"]["failed"] == 0
     
     # Property-based should have 1000 passed each
     assert report["details"]["L2_expectancy_property"]["passed"] == 1000
@@ -94,17 +92,12 @@ def test_golden_cases_exist():
     drawdown = json.loads(drawdown_path.read_text())
     assert len(drawdown) >= 5
     
-    forex_path = golden_dir / "l2_forex_max_loss_golden.json"
-    assert forex_path.exists()
-    forex = json.loads(forex_path.read_text())
-    assert len(forex) >= 5
 
 
 def test_reference_impl_importable():
     """reference_impl.py importable and has required functions."""
     from Evaluation.reference_impl import (
         ref_expectancy,
-        ref_forex_maximum_loss,
         ref_maximum_drawdown,
         ref_profit_factor,
     )

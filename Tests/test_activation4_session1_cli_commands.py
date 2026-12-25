@@ -48,7 +48,6 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 import main  # noqa: E402
-from Business.execution_policy_config import ExecutionPolicy  # noqa: E402
 from Core.exceptions import ValidationError  # noqa: E402
 from Database.models import Account, Position, RankingSnapshot, Trade  # noqa: E402
 from Orchestration.tool_result import ToolResult  # noqa: E402
@@ -100,6 +99,9 @@ class FakeSnapshotRepository:
 
     def list_latest(self) -> List[RankingSnapshot]:
         return list(self._rows)
+
+    def list_by_scan_time(self, scan_time: str) -> List[RankingSnapshot]:
+        return []
 
 
 class FakeAccountRepository:
@@ -469,7 +471,7 @@ def scenario_paper_buy_submits_through_paper_trading_engine():
 
     buf = io.StringIO()
     with redirect_stdout(buf):
-        exit_code = main._run_paper_buy_command(app, ["BBCA", "--allocation", "0.05"])
+        exit_code = main._run_paper_command(app, ["buy", "BBCA", "--allocation", "0.05"])
     output = buf.getvalue()
 
     check(exit_code == 0, "exit code is 0 on a successful buy")
@@ -497,7 +499,7 @@ def scenario_paper_buy_passes_explicit_approval():
     )
 
     with redirect_stdout(io.StringIO()):
-        main._run_paper_buy_command(app, ["BBCA", "--allocation", "0.05"])
+        main._run_paper_command(app, ["buy", "BBCA", "--allocation", "0.05"])
 
     check(engine.calls[0]["user_approval"] is True, "user_approval is exactly True")
     check(isinstance(engine.calls[0]["idempotency_key"], str) and engine.calls[0]["idempotency_key"].strip() != "", "a real, non-blank idempotency_key is supplied")
@@ -516,7 +518,7 @@ def scenario_paper_buy_rejects_without_prior_recommendation():
 
     buf = io.StringIO()
     with redirect_stdout(buf):
-        exit_code = main._run_paper_buy_command(app, ["BBCA", "--allocation", "0.05"])
+        exit_code = main._run_paper_command(app, ["buy", "BBCA", "--allocation", "0.05"])
 
     check(exit_code == 1, "exit code is 1")
     check(len(engine.calls) == 0, "submit_order() is never called without a prior recommendation")
@@ -537,7 +539,7 @@ def scenario_paper_buy_engine_rejection_propagates_as_clean_error():
 
     buf = io.StringIO()
     with redirect_stdout(buf):
-        exit_code = main._run_paper_buy_command(app, ["BBCA", "--allocation", "0.05"])
+        exit_code = main._run_paper_command(app, ["buy", "BBCA", "--allocation", "0.05"])
     output = buf.getvalue()
 
     check(exit_code == 1, "exit code is 1 on rejection")
@@ -564,7 +566,7 @@ def scenario_paper_sell_submits_through_paper_trading_engine():
 
     buf = io.StringIO()
     with redirect_stdout(buf):
-        exit_code = main._run_paper_sell_command(app, ["BBCA", "--quantity", "100"])
+        exit_code = main._run_paper_command(app, ["sell", "BBCA", "--quantity", "100"])
     output = buf.getvalue()
 
     check(exit_code == 0, "exit code is 0 on a successful sell")
@@ -589,7 +591,7 @@ def scenario_paper_sell_passes_explicit_approval():
     )
 
     with redirect_stdout(io.StringIO()):
-        main._run_paper_sell_command(app, ["BBCA", "--quantity", "100"])
+        main._run_paper_command(app, ["sell", "BBCA", "--quantity", "100"])
 
     check(engine.calls[0]["user_approval"] is True, "user_approval is exactly True")
 
@@ -601,9 +603,9 @@ def scenario_paper_sell_rejects_bad_quantity():
     app = FakeApp(account_repository=FakeAccountRepository(account), paper_trading_engine=engine)
 
     with redirect_stdout(io.StringIO()):
-        exit_code_bad = main._run_paper_sell_command(app, ["BBCA", "--quantity", "not-a-number"])
+        exit_code_bad = main._run_paper_command(app, ["sell", "BBCA", "--quantity", "not-a-number"])
     with redirect_stdout(io.StringIO()):
-        exit_code_neg = main._run_paper_sell_command(app, ["BBCA", "--quantity", "-5"])
+        exit_code_neg = main._run_paper_command(app, ["sell", "BBCA", "--quantity", "-5"])
 
     check(exit_code_bad == 1, "non-numeric quantity rejected with exit code 1")
     check(exit_code_neg == 1, "negative quantity rejected with exit code 1")
@@ -634,7 +636,7 @@ def scenario_scan_never_touches_paper_trading_engine():
 
     class ScanOnlyApp:
         """Deliberately has NO paper_trading_engine attribute at all --
-        if _run_manual_scan/_run_scan_command ever touched it, this
+        if _run_scan_command ever touched it, this
         would raise AttributeError, proving the coupling doesn't exist.
         """
 
@@ -652,11 +654,11 @@ def scenario_scan_never_touches_paper_trading_engine():
     raised = False
     try:
         with redirect_stdout(io.StringIO()):
-            main._run_manual_scan(app)
+            main._run_scan_command(app, [])
     except AssertionError:
         raised = True
 
-    check(not raised, "_run_manual_scan() never accesses app.paper_trading_engine")
+    check(not raised, "_run_scan_command() never accesses app.paper_trading_engine")
     check(len(scan_service.calls) == 1, "run_scan() was called exactly once")
 
 

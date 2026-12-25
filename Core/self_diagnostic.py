@@ -13,7 +13,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
-from Agents.tool_registry import tool_registry
 from Business.reconciliation_engine import ReconciliationEngine
 from Core.doctor import BLOCKED, OPTIONAL_MISSING, READY, CheckResult, Section
 from Database.database_config import DatabaseConfig
@@ -198,31 +197,6 @@ def _check_notification_health() -> Section:
     )
 
 
-def _check_tools() -> Section:
-    tools = tool_registry.list()
-    if not tools:
-        return Section(
-            name="Tool Availability",
-            checks=[
-                CheckResult(
-                    "Agent tool registry",
-                    OPTIONAL_MISSING,
-                    "registry is not populated in this process; no tool execution was attempted",
-                )
-            ],
-        )
-    return Section(
-        name="Tool Availability",
-        checks=[
-            CheckResult(
-                "Agent tool registry",
-                READY,
-                f"{len(tools)} registered tool(s): {', '.join(sorted(t.name for t in tools))}",
-            )
-        ],
-    )
-
-
 def run_self_diagnostic(db_config: Optional[DatabaseConfig] = None) -> List[Section]:
     """Return Activation 12 diagnostic sections without mutating state."""
     db_config = db_config or DatabaseConfig.from_env()
@@ -230,5 +204,4 @@ def run_self_diagnostic(db_config: Optional[DatabaseConfig] = None) -> List[Sect
         _check_data_freshness(db_config),
         _check_account_reconciliation(db_config),
         _check_notification_health(),
-        _check_tools(),
     ]

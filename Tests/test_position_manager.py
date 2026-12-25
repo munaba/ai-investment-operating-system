@@ -27,7 +27,6 @@ external test framework required, matching
 from __future__ import annotations
 
 import sys
-import tempfile
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -370,23 +369,10 @@ def scenario_sell_preserves_stop_loss_take_profit():
 
 
 def scenario_no_account_or_trade_dependency():
-    print("\n[Scenario 9] no Trade/Order repository dependency exists on the service "
-          "(Activation 11.12: an OPTIONAL account_repository collaborator was added, "
-          "defaulting to None -- see test_activation11_12_forex_short_position_manager.py)")
+    print("\n[Scenario 9] no Account/Trade/Order repository dependency exists on the service")
     with scenario_tempdir() as tmp:
         service, _ = _build_service(tmp)
-        attrs = sorted(vars(service).keys())
-        check(
-            attrs == ["_account_repository", "_position_repository"],
-            "PositionManager holds exactly two collaborators: "
-            "_position_repository and (Activation 11.12, optional) _account_repository",
-        )
-        check(
-            service._account_repository is None,
-            "_account_repository defaults to None when the constructor is not given one "
-            "(this test's _build_service() only ever passes position_repo, matching every "
-            "pre-11.12 call site) -- preserves pre-11.12 behavior byte-for-byte",
-        )
+        check(sorted(vars(service)) == ["_position_repository"], "PositionManager only knows the position repository")
 
 
 def main() -> int:

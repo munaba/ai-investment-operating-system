@@ -108,30 +108,6 @@ def eval_l2_max_drawdown_golden() -> Tuple[int, int]:
     return passed, failed
 
 
-def eval_l2_forex_max_loss_golden() -> Tuple[int, int]:
-    """L2 Forex MaxLoss Policy — golden case validation."""
-    from decimal import Decimal
-    from Business.forex_max_loss_policy import calculate_maximum_loss
-
-    cases = json.loads((_PROJ / "Evaluation/golden_cases/l2_forex_max_loss_golden.json").read_text())
-    passed = 0
-    failed = 0
-
-    for i, case in enumerate(cases, 1):
-        inp = case["input"]
-        exp_loss = Decimal(case["expected"]["max_loss"])
-        result = calculate_maximum_loss(inp["pair"], inp["entry_price"], inp["stop_loss"], inp["quantity"])
-
-        if result == exp_loss:
-            passed += 1
-        else:
-            failed += 1
-            print(f"  FAIL case {i}: {result} != {exp_loss}")
-
-    print(f"L2 Forex MaxLoss: {passed}/{len(cases)} passed")
-    return passed, failed
-
-
 def eval_l2_position_performance_golden() -> Tuple[int, int]:
     """L2 PositionPerformance Engine — golden case validation."""
     from dataclasses import dataclass
@@ -636,67 +612,6 @@ def eval_l1_data_baseline() -> Tuple[int, int]:
 
 
 # ---------------------------------------------------------------------------
-# L4: LLM Groundedness — MEASURABLE via Generator Set
-# ---------------------------------------------------------------------------
-
-def eval_l4_llm_grounding() -> Tuple[int, int]:
-    """L4 LLM Grounding — runs the numeric verifier over the generator set.
-    
-    Target: Recall >= 0.99 (lower bound), FPR <= 0.01 (upper bound).
-    """
-    import json
-    from Evaluation.numeric_grounding_verifier import verify_against_source, clopper_pearson
-
-    sample_path = _PROJ / "Evaluation" / "golden_cases" / "l4_generator_set.json"
-    if not sample_path.exists():
-        print("L4 LLM Grounding: DATA_TIDAK_CUKUP (no l4_generator_set.json)")
-        return 0, 0
-
-    samples = json.loads(sample_path.read_text("utf-8"))
-    
-    tp = fn = fp = tn = 0
-    for s in samples:
-        res = verify_against_source(s['llm_output'], s['source_data'])
-        is_hallucination = s['label'] in ('hallucination', 'unverified')
-        marked_unverified = len(res.unverified) > 0
-        
-        if is_hallucination and marked_unverified:
-            tp += 1
-        elif is_hallucination and not marked_unverified:
-            fn += 1
-        elif not is_hallucination and marked_unverified:
-            fp += 1
-        elif not is_hallucination and not marked_unverified:
-            tn += 1
-
-    total = tp + fn + fp + tn
-    if total == 0:
-        print("L4 LLM Grounding: DATA_TIDAK_CUKUP (0 cases in set)")
-        return 0, 0
-
-    recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-    fpr = fp / (fp + tn) if (fp + tn) > 0 else 0.0
-    
-    re_lo, re_hi = clopper_pearson(tp, tp + fn) if (tp + fn) > 0 else (0.0, 1.0)
-    fp_lo, fp_hi = clopper_pearson(fp, fp + tn) if (fp + tn) > 0 else (0.0, 1.0)
-    
-    print("L4 LLM Grounding Metrics:")
-    print(f"  TP: {tp}, FN: {fn} (Recall: {recall:.2%} | CI: [{re_lo:.2%}, {re_hi:.2%}])")
-    print(f"  FP: {fp}, TN: {tn} (FPR: {fpr:.2%} | CI: [{fp_lo:.2%}, {fp_hi:.2%}])")
-    
-    passed = 1
-    failed = 0
-    if re_lo < 0.99:
-        print(f"  FAIL: Recall lower bound {re_lo:.2%} < 99.00%")
-        passed = 0; failed += 1
-    if fp_hi > 0.01:
-        print(f"  FAIL: FPR upper bound {fp_hi:.2%} > 1.00%")
-        passed = 0; failed += 1
-        
-    return passed, failed
-
-
-# ---------------------------------------------------------------------------
 # L3: Signals — DATA_TIDAK_CUKUP (insufficient samples per class)
 # ---------------------------------------------------------------------------
 
@@ -857,11 +772,6 @@ def main() -> None:
     total_passed += p
     total_failed += f
 
-    p, f = eval_l2_forex_max_loss_golden()
-    results["L2_forex_max_loss_golden"] = {"passed": p, "failed": f}
-    total_passed += p
-    total_failed += f
-
     p, f = eval_l2_position_performance_golden()
     results["L2_position_performance_golden"] = {"passed": p, "failed": f}
     total_passed += p
@@ -898,12 +808,6 @@ def main() -> None:
     # L1
     p, f = eval_l1_data_baseline()
     results["L1_data"] = {"passed": p, "failed": f}
-    total_passed += p
-    total_failed += f
-
-    # L4
-    p, f = eval_l4_llm_grounding()
-    results["L4_llm_grounding"] = {"passed": p, "failed": f}
     total_passed += p
     total_failed += f
 

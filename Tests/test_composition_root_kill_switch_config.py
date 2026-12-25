@@ -3,8 +3,8 @@ kill-switch config resolver functions in ``Core.composition_root``:
 
 * ``_halted_markets()``   -- ``MARKET_KILL_SWITCH_MARKETS``
 * ``_halted_symbols()``   -- ``SYMBOL_KILL_SWITCH_SYMBOLS``
-* ``_max_daily_loss()``   -- ``RISK_MAX_DAILY_LOSS``
-* ``_max_position_value()`` -- ``RISK_MAX_POSITION_VALUE``
+* ``_optional_limit("RISK_MAX_DAILY_LOSS")``   -- ``RISK_MAX_DAILY_LOSS``
+* ``_optional_limit("RISK_MAX_POSITION_VALUE")`` -- ``RISK_MAX_POSITION_VALUE``
 
 These mirror the already-LOCKED ``_kill_switch_engaged()``/
 ``_max_order_value()`` pattern (read once, live, from ``Core.config``
@@ -46,8 +46,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 from Core.composition_root import (  # noqa: E402
     _halted_markets,
     _halted_symbols,
-    _max_daily_loss,
-    _max_position_value,
+    _optional_limit,
 )
 
 _PASS = 0
@@ -99,10 +98,10 @@ def scenario_halted_markets_default_empty():
 
 def scenario_halted_markets_parses_and_normalizes():
     print("\n[Scenario 2] _halted_markets() parses comma-separated, normalizes case/whitespace")
-    with _env(MARKET_KILL_SWITCH_MARKETS=" IDX, us ,,crypto"):
+    with _env(MARKET_KILL_SWITCH_MARKETS=" IDX ,,"):
         result = _halted_markets()
         check(
-            result == frozenset({"idx", "us", "crypto"}),
+            result == frozenset({"idx"}),
             "'  IDX, us ,,crypto' -> {'idx', 'us', 'crypto'} (lower-cased, trimmed, empty entries dropped)",
         )
 
@@ -132,44 +131,44 @@ def scenario_halted_symbols_parses_and_normalizes():
 
 
 def scenario_max_daily_loss_default_none():
-    print("\n[Scenario 6] _max_daily_loss() defaults to None when unset (gate disabled, no guessed ceiling)")
+    print("\n[Scenario 6] RISK_MAX_DAILY_LOSS defaults to None when unset (gate disabled, no guessed ceiling)")
     with _env(RISK_MAX_DAILY_LOSS=None):
-        result = _max_daily_loss()
+        result = _optional_limit("RISK_MAX_DAILY_LOSS")
         check(result is None, "unset RISK_MAX_DAILY_LOSS -> None (never falls back to a numeric default)")
 
 
 def scenario_max_daily_loss_empty_string_treated_as_unset():
-    print("\n[Scenario 7] _max_daily_loss() treats an empty string the same as unset")
+    print("\n[Scenario 7] RISK_MAX_DAILY_LOSS treats an empty string the same as unset")
     with _env(RISK_MAX_DAILY_LOSS=""):
-        result = _max_daily_loss()
+        result = _optional_limit("RISK_MAX_DAILY_LOSS")
         check(result is None, "RISK_MAX_DAILY_LOSS='' -> None")
 
 
 def scenario_max_daily_loss_parses_configured_value():
-    print("\n[Scenario 8] _max_daily_loss() parses a configured float")
+    print("\n[Scenario 8] RISK_MAX_DAILY_LOSS parses a configured float")
     with _env(RISK_MAX_DAILY_LOSS="5000000"):
-        result = _max_daily_loss()
+        result = _optional_limit("RISK_MAX_DAILY_LOSS")
         check(result == 5_000_000.0, "RISK_MAX_DAILY_LOSS='5000000' -> 5000000.0")
 
 
 def scenario_max_position_value_default_none():
-    print("\n[Scenario 9] _max_position_value() defaults to None when unset (gate disabled, no guessed ceiling)")
+    print("\n[Scenario 9] RISK_MAX_POSITION_VALUE defaults to None when unset (gate disabled, no guessed ceiling)")
     with _env(RISK_MAX_POSITION_VALUE=None):
-        result = _max_position_value()
+        result = _optional_limit("RISK_MAX_POSITION_VALUE")
         check(result is None, "unset RISK_MAX_POSITION_VALUE -> None (never falls back to a numeric default)")
 
 
 def scenario_max_position_value_empty_string_treated_as_unset():
-    print("\n[Scenario 10] _max_position_value() treats an empty string the same as unset")
+    print("\n[Scenario 10] RISK_MAX_POSITION_VALUE treats an empty string the same as unset")
     with _env(RISK_MAX_POSITION_VALUE=""):
-        result = _max_position_value()
+        result = _optional_limit("RISK_MAX_POSITION_VALUE")
         check(result is None, "RISK_MAX_POSITION_VALUE='' -> None")
 
 
 def scenario_max_position_value_parses_configured_value():
-    print("\n[Scenario 11] _max_position_value() parses a configured float")
+    print("\n[Scenario 11] RISK_MAX_POSITION_VALUE parses a configured float")
     with _env(RISK_MAX_POSITION_VALUE="25000000"):
-        result = _max_position_value()
+        result = _optional_limit("RISK_MAX_POSITION_VALUE")
         check(result == 25_000_000.0, "RISK_MAX_POSITION_VALUE='25000000' -> 25000000.0")
 
 

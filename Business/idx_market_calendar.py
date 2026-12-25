@@ -6,8 +6,7 @@ scheduler (``Orchestration.idx_daily_scheduler.IDXDailyScheduler``) to
 decide *when* a scheduled job is allowed to run and whether a given
 moment counts as "market open" for fetch/alert gating purposes.
 
-Explicitly OUT of scope, mirroring the existing
-``Business.us_market_policy.USMarketCalendar`` boundary:
+Explicitly OUT of scope:
 
 * This module does NOT gate paper-trading order submission. IDX order
   submission in ``Business.paper_trading_engine.PaperTradingEngine``
@@ -31,9 +30,8 @@ from datetime import date, datetime, time
 from typing import FrozenSet
 
 #: IANA timezone name for the IDX trading session. A plain string,
-#: constructed lazily via ``IDXMarketCalendar.timezone()`` -- same
-#: "don't fail import in a tzdata-less environment" reasoning as
-#: ``Business.us_market_policy.US_MARKET_TIMEZONE_NAME``.
+#: constructed lazily via ``IDXMarketCalendar.timezone()``, so that
+#: importing this module works without tzdata.
 IDX_MARKET_TIMEZONE_NAME: str = "Asia/Jakarta"
 
 #: Best-effort, single (non-Friday-variant) IDX session boundaries,
@@ -63,13 +61,10 @@ SESSION_REGULAR: str = "regular"
 SESSION_LUNCH_BREAK: str = "lunch_break"
 SESSION_AFTER_HOURS: str = "after_hours"
 
-#: Explicit, never-silently-dropped limitations of this calendar --
-#: same "report, don't work around" convention
-#: ``Business.us_market_policy.KNOWN_LIMITATIONS`` already uses.
+#: Explicit, never-silently-dropped limitations of this calendar.
 KNOWN_LIMITATIONS: tuple[str, ...] = (
     "This calendar has NO algorithmic Indonesian public-holiday "
-    "calendar (unlike USMarketCalendar's computed US federal-holiday "
-    "rules) -- Indonesian national holidays include lunar/Hijri dates "
+    "calendar -- Indonesian national holidays include lunar/Hijri dates "
     "(Idul Fitri, Idul Adha, Isra Mikraj, Maulid Nabi, etc.) and "
     "government-declared joint-leave (cuti bersama) days that this "
     "module has no formula for and will not guess. Without operator- "
@@ -353,10 +348,7 @@ def load_idx_market_calendar(env_get=None) -> IDXMarketCalendar:
     Args:
         env_get: Optional ``Callable[[str, str], str]`` (defaults to
             ``Core.config.config.get_str`` when omitted) -- injected so
-            tests never need to mutate real process env. Mirrors the
-            existing "config indirection for testability" convention
-            used elsewhere in this codebase (e.g.
-            ``Business.us_market_policy.load_us_fee_policy``).
+            tests never need to mutate real process env.
 
     Returns:
         A fresh ``IDXMarketCalendar`` (never cached/singleton -- a

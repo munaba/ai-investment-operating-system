@@ -65,20 +65,6 @@ def test_mutated_drawdown_engine_fails_gate(monkeypatch):
     _assert_gate_closes(golden_failed, prop_failed, "max_drawdown")
 
 
-def test_mutated_forex_policy_fails_gate(monkeypatch):
-    import Business.forex_max_loss_policy as mod
-
-    original = mod.calculate_maximum_loss
-
-    def mutated(pair, entry_price, stop_loss, quantity):
-        return original(pair, entry_price, stop_loss, quantity) + mod.Decimal("1000")
-
-    monkeypatch.setattr(mod, "calculate_maximum_loss", mutated)
-    # forex punya golden cases, tidak ada property suite — gate golden saja.
-    _, golden_failed = run_eval.eval_l2_forex_max_loss_golden()
-    assert golden_failed > 0, (
-        "forex: golden gate stayed green under mutation (failed=0)"
-    )
 
 
 def test_mutated_profit_factor_engine_fails_gate(monkeypatch):
@@ -117,15 +103,14 @@ def test_mutated_position_performance_engine_fails_gate(monkeypatch):
 
 
 def test_unmutated_engines_pass_gate():
-    """Kontrol: tanpa mutasi, kelima jalur emas + property hijau —
+    """Kontrol: tanpa mutasi, keempat jalur emas + property hijau —
     membuktikan mutasi, bukan harness yang rusak, yang memicu kegagalan."""
     _, g1 = run_eval.eval_l2_expectancy_golden()
     _, g2 = run_eval.eval_l2_max_drawdown_golden()
-    _, g3 = run_eval.eval_l2_forex_max_loss_golden()
     _, g4 = run_eval.eval_l2_position_performance_golden()
     _, g5 = run_eval.eval_l2_profit_factor_golden()
-    assert (g1, g2, g3, g4, g5) == (0, 0, 0, 0, 0), (
-        f"unmutated golden failures: {(g1, g2, g3, g4, g5)}"
+    assert (g1, g2, g4, g5) == (0, 0, 0, 0), (
+        f"unmutated golden failures: {(g1, g2, g4, g5)}"
     )
 
     _, p1 = run_eval.eval_l2_property_expectancy(200)

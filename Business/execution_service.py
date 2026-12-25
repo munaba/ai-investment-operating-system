@@ -60,7 +60,7 @@ value, realized P/L, unrealized P/L, fee, or tax computation -- all of
 that is reserved for later Sprint 4 STEPs (none of which exist yet).
 
 ``fee``/``tax`` are amounts in account currency, computed by
-``Business.us_market_policy.resolve_fee_tax()`` as rate * order value.
+``ExecutionPolicy.fee_and_tax()`` as rate * order value.
 
 ``executed_at`` (LOCKED, mirrors ``TradeRepository``): supplied by
 the caller. This service never generates a timestamp itself.
@@ -73,10 +73,8 @@ Repository dependency (LOCKED): ``OrderRepository`` and
 
 from __future__ import annotations
 
-import os
 
 from Business.execution_policy_config import ExecutionPolicy, load_execution_policy
-from Business.us_market_policy import resolve_fee_tax
 from Core.exceptions import ValidationError
 from Database.models import Trade
 from Repository.persistence.order_repository import OrderRepository
@@ -170,10 +168,7 @@ class ExecutionService:
 
         # Same call ``PaperTradingEngine`` makes for its cash check, so the
         # persisted fee/tax always match what that check required.
-        market = os.getenv("AIOS_MARKET", "idx").strip().lower() or "idx"
-        fee, tax = resolve_fee_tax(
-            market, order.action, self._execution_policy, order.quantity * order.requested_price, symbol=order.symbol
-        )
+        fee, tax = self._execution_policy.fee_and_tax(order.action, order.quantity * order.requested_price)
 
         trade = self._trade_repository.create(
             order_id=order.order_id,

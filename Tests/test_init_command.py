@@ -384,20 +384,14 @@ def scenario_h_regression() -> None:
     check("AIOS DOCTOR" in result_doctor.stdout, "'python main.py doctor' still prints its own report unaffected by the init branch")
 
     # H2: plain "python main.py" (no argv) is unaffected by the "init"
-    # branch itself. (Activation 1.5 LOCKED DECISION OVERRIDE: validation
-    # now happens at the command boundary, not at startup -- an
-    # empty-stdin session that never types a command no longer crashes
-    # with ConfigurationError; it builds the app and exits cleanly on
-    # EOF. This supersedes the pre-Activation-1.5 assertion that this
-    # crashed with a missing-provider error.)
+    # branch itself.
     result_plain = subprocess.run(
         [sys.executable, "main.py"],
         cwd=str(ROOT), env=env, input="", capture_output=True, text=True, timeout=30,
     )
     check(
-        result_plain.returncode == 0 and "Traceback" not in result_plain.stderr,
-        "'python main.py' (no argv, no REPL input) builds the app and exits cleanly "
-        "-- validation is deferred to the command boundary (Activation 1.5), not raised at startup",
+        result_plain.returncode == 2 and "Traceback" not in result_plain.stderr,
+        "'python main.py' without a command prints the usage and exits 2",
     )
 
     # H3: init is importable and callable as a library entry point too.

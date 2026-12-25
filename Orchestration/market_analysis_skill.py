@@ -1,21 +1,6 @@
 """MarketAnalysisSkill -- the project's first multi-stock orchestrator
 Skill (Phase 11, Sprint 117).
 
-Activation 7 (Crypto Validation Profile) update: for each symbol,
-this Skill now picks between two parallel per-symbol Skills instead
-of always running ``TextAnalysisSkill`` --
-``Orchestration.text_analysis_skill.TextAnalysisSkill`` for every
-stock symbol (byte-for-byte the same call as before this Activation),
-or ``Orchestration.crypto_analysis_skill.CryptoAnalysisSkill`` for a
-symbol recognized by ``Core.market_config.is_crypto_symbol()``
-(currently ``BTC-USD``/``ETH-USD`` only). This is the ONE routing
-decision added anywhere in this file -- everything else (the
-per-symbol loop shape, the ``SkillContext`` construction, the
-``_resolve_tool`` forwarding, the failure handling, the output shape)
-is unchanged. See ``CryptoAnalysisSkill``'s own module docstring for
-why crypto needs a separate decision table rather than a modification
-of ``TextAnalysisSkill``'s.
-
 Where ``Orchestration.text_analysis_skill.TextAnalysisSkill`` analyzes
 exactly one stock, and ``Orchestration.portfolio_analysis_skill.
 PortfolioAnalysisSkill``/``Orchestration.watchlist_analysis_skill.
@@ -140,10 +125,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from Core.market_config import is_crypto_symbol, is_forex_pair
 from Orchestration.base_skill import BaseSkill
-from Orchestration.crypto_analysis_skill import CryptoAnalysisSkill
-from Orchestration.forex_analysis_skill import ForexAnalysisSkill
 from Orchestration.skill_context import SkillContext
 from Orchestration.skill_result import SkillResult
 from Orchestration.text_analysis_skill import TextAnalysisSkill
@@ -246,24 +228,7 @@ class MarketAnalysisSkill(BaseSkill):
                 tool_context_factory=tool_context_factory,
             )
 
-            # Activation 7 (Crypto Validation Profile): the one
-            # routing decision added to this method. Every stock
-            # symbol -- i.e. every symbol NOT in
-            # Core.market_config.CRYPTO_SYMBOLS -- takes exactly the
-            # same TextAnalysisSkill() path as before this Activation,
-            # byte-for-byte unchanged. A recognized crypto symbol
-            # takes the parallel CryptoAnalysisSkill() path instead
-            # (price+news only, no fundamental valuation -- see that
-            # module's own docstring for why). Both branches forward
-            # this Skill's own self._resolve_tool the same way; the
-            # only difference is which Skill class is instantiated.
-            if is_crypto_symbol(symbol):
-                analysis_skill = CryptoAnalysisSkill()
-            else:
-                if is_forex_pair(symbol):
-                    analysis_skill = ForexAnalysisSkill()
-                else:
-                    analysis_skill = TextAnalysisSkill()
+            analysis_skill = TextAnalysisSkill()
             if hasattr(self, "_resolve_tool"):
                 analysis_skill._resolve_tool = self._resolve_tool
 
