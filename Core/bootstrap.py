@@ -194,11 +194,13 @@ DEFAULT_FOREX_ACCOUNT_BALANCE: float = DEFAULT_CRYPTO_ACCOUNT_BALANCE
 
 #: Safe-to-commit configuration template. Only variables with a
 #: confirmed env-var contract (Core.startup_validation) appear as live
-#: (uncommented) lines. See module docstring re: Telegram.
+#: (uncommented) lines.
 CONFIG_TEMPLATE_CONTENT: str = """# AIOS configuration template (Activation 1.4)
 # Safe to commit: placeholders only, no real credentials.
 # Copy to `.env` and fill in real values locally -- `.env` itself is
 # already listed in .gitignore and must stay that way.
+# Every setting, including the kill switches and risk limits, is explained
+# in Docs/CONFIGURATION.md.
 
 ACTIVE_PROVIDER=gemini
 
@@ -208,14 +210,19 @@ GEMINI_MODEL=
 OLLAMA_HOST=
 OLLAMA_MODEL=
 
-# Telegram: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are read today only
-# via ServiceContext.metadata (Services.notification_service), not
-# through Core.config -- there is no confirmed environment-variable
-# contract for them yet (see Core.doctor's own _check_telegram()
-# docstring). Listed here, commented out, purely as a naming
-# convention -- uncomment only once an official contract is decided.
+# Telegram: needed for notifications and for the bot commands.
 # TELEGRAM_BOT_TOKEN=
 # TELEGRAM_CHAT_ID=
+
+# Paper trading costs, as a fraction of the order value. These are the
+# defaults; set your broker's own rates here.
+# EXECUTION_BUY_FEE_RATE=0.0015
+# EXECUTION_SELL_FEE_RATE=0.0015
+# EXECUTION_SELL_TAX_RATE=0.001
+
+# Second copy of every daily backup, on another disk or a synced folder.
+# Empty = off. The newest 14 are kept there too.
+# BACKUP_MIRROR_DIR=
 """
 
 
