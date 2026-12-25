@@ -13,9 +13,17 @@ import main
 _REPO = Path(__file__).resolve().parent.parent
 
 
+_LIMITS = ["--capital", "1", "--max-risk-pct", "1", "--max-daily-loss", "1", "--max-trades", "1", "--cooldown", "1"]
+
+
 class _MustNotRun:
+    """An application whose services may be looked up but not called."""
+
     def __getattr__(self, name):
-        raise AssertionError(f"{name} must not be used")
+        return self
+
+    def __call__(self, *args, **kwargs):
+        raise AssertionError(f"must not be called: {args} {kwargs}")
 
 
 @pytest.mark.parametrize("command, argv", [
@@ -24,13 +32,28 @@ class _MustNotRun:
     (main._run_scan_command, ["--quick"]),
     (main._run_paper_command, ["buy", "BBCA", "--allocation", "0.1", "--stoploss", "900"]),
     (main._run_paper_command, ["sell", "BBCA", "--quantity", "100", "--stop-loss"]),
-    (lambda app, argv: main._run_journal_decision_command(app, "TAKE", argv), ["1", "--notes", "x"]),
-    (main._run_journal_close_command, ["1", "--outcome", "CLOSED_LOSS", "--exit_price", "900"]),
+    (main._run_journal_command, ["take", "1", "--notes", "x"]),
+    (main._run_journal_command, ["close", "1", "--outcome", "CLOSED_LOSS", "--exit_price", "900"]),
+    (main._run_risk_limits_command, ["set", *_LIMITS, "--symbol", "BBCA"]),
+    (main._run_brief_command, ["BBCA", "--stop-loss-pct", "5"]),
+    (main._run_observation_window_command, ["open", "--start", "a", "--end", "b", "--timezone", "c", "--notes", "x"]),
+    (main._run_sustained_use_final_command, ["decide", "--decision", "CONTINUE", "--window", "3"]),
 ])
 def test_unknown_options_run_nothing(command, argv, capsys) -> None:
     assert command(_MustNotRun(), argv) == 1
     out = capsys.readouterr().out
     assert "sage" in out  # "Usage: ..." is always shown
+
+
+@pytest.mark.parametrize("command, argv", [
+    (main._run_risk_limits_command, ["set", *_LIMITS[:1], "nan", *_LIMITS[2:]]),
+    (main._run_journal_command, ["show", "x"]),
+    (main._run_report_command, ["sustained-use-final", "--window-id", "1"]),
+    (main._run_report_command, ["sustained-use", "paper-id", "x"]),
+])
+def test_a_value_that_is_not_a_number_is_refused(command, argv, capsys) -> None:
+    assert command(_MustNotRun(), argv) == 1
+    assert capsys.readouterr().out.startswith("Invalid ")
 
 
 def _cli(db: Path, *args: str, stdin: str = "") -> subprocess.CompletedProcess:
