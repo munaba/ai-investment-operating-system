@@ -173,9 +173,8 @@ the recorded ones in [SIGNAL_EVALUATION.md](SIGNAL_EVALUATION.md).
 | `AIOS_REPO` | `F:\My Son` | The checkout the scheduled jobs run from. `ops/setup_server.ps1` sets it for your Windows user. `ops/windows/run_job.py` always uses `C:\AIOS`. Real environment variable only. |
 | `AIOS_WRAPPER_DIR` | `%LOCALAPPDATA%\AIOS` | Folder for the wrapper logs and state files. Real environment variable only. |
 
-`ops/import_db_on_laptop.ps1` also reads `AIOS_REPO`, but its default is the `AIOS`
-folder in your user profile. `ops/setup_server.ps1` looks at `HERMES_HOME` to find
-the Hermes folder.
+`ops/export_db_from_pc.ps1` and `ops/import_db_on_laptop.ps1` also read
+`AIOS_REPO`, but their default is `C:\AIOS`.
 
 ## Evaluation
 
